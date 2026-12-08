@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../models/race_standing.dart';
 import '../services/leaderboard_service.dart';
 import '../theme/duo_theme.dart';
+import '../utils/human_error.dart';
 import 'race_leaderboard_detail_screen.dart';
 
 class RaceStandingsScreen extends StatefulWidget {
@@ -38,7 +39,10 @@ class _RaceStandingsScreenState extends State<RaceStandingsScreen> {
     } catch (e) {
       if (mounted) {
         setState(() {
-          _errorMessage = 'Gagal terhubung ke data lomba: $e';
+          _errorMessage = HumanError.toMessage(
+            e,
+            defaultMessage: 'Gagal memuat data peringkat lomba. Silakan coba lagi.',
+          );
         });
       }
     } finally {

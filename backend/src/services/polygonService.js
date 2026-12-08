@@ -101,8 +101,41 @@ class PolygonService {
       localBlockHash: String(localBlockHash || '0x0'),
     };
 
+    const alreadyMintedResult = () => ({
+      success: true,
+      alreadyMinted: true,
+      txHash: null,
+      contractAddress: this.contractAddress,
+      polygonscanUrl: `https://amoy.polygonscan.com/address/${this.contractAddress}`,
+      message: 'Medali untuk lari ini sudah tercatat on-chain di Polygon Amoy.',
+    });
+
+    try {
+      const alreadyMinted = await contract.isHashMinted(mintParams.localBlockHash);
+      if (alreadyMinted) {
+        console.log(
+          `[Polygon Relayer] Hash ${mintParams.localBlockHash} sudah pernah di-mint sebelumnya di Polygon Amoy.`
+        );
+        return alreadyMintedResult();
+      }
+    } catch (_) {
+      // Lanjutkan ke percobaan mint jika pengecekan view sementara gagal
+    }
+
     console.log(`[Polygon Relayer] Mengirim transaksi minting ke smart contract (${this.contractAddress})...`);
-    const tx = await contract.mintMedal(mintParams);
+    let tx;
+    try {
+      tx = await contract.mintMedal(mintParams);
+    } catch (error) {
+      const errText = `${error?.reason || ''} ${error?.shortMessage || ''} ${error?.message || ''}`.toLowerCase();
+      if (errText.includes('already minted')) {
+        console.log(
+          `[Polygon Relayer] Transaksi terdeteksi duplikat (already minted) untuk hash ${mintParams.localBlockHash}.`
+        );
+        return alreadyMintedResult();
+      }
+      throw error;
+    }
     console.log(`[Polygon Relayer] Tx submitted: ${tx.hash}. Menunggu konfirmasi...`);
 
     const polygonscanUrl = `https://amoy.polygonscan.com/tx/${tx.hash}`;

@@ -35,6 +35,9 @@ class AuthService {
   static const String _keyUserWallet = 'user_wallet_balance';
   static const String _keyJwtToken = 'jwt_token';
   static const String _keyUserId = 'user_id';
+  static const String _keyBiometricUserId = 'biometric_user_id';
+  static const String _keyBiometricUserEmail = 'biometric_user_email';
+  static const String _keyUserIdByEmailPrefix = 'user_id_by_email_';
 
   static const MethodChannel _settingsChannel = MethodChannel('com.globalrun.app/settings');
 
@@ -139,6 +142,52 @@ class AuthService {
     }
   }
 
+  String _walletKeyFor(String accountKey) => '${_keyUserWallet}_$accountKey';
+
+  Future<void> _saveWalletLocal(
+    SharedPreferences prefs,
+    double amount, {
+    String? uid,
+    String? email,
+  }) async {
+    await prefs.setDouble(_keyUserWallet, amount);
+    if (uid != null && uid.isNotEmpty) {
+      await prefs.setDouble(_walletKeyFor(uid), amount);
+    }
+    if (email != null && email.trim().isNotEmpty) {
+      await prefs.setDouble(_walletKeyFor(email.trim().toLowerCase()), amount);
+    }
+  }
+
+  double? _readPersistedWallet(
+    SharedPreferences prefs, {
+    String? uid,
+    String? email,
+  }) {
+    if (uid != null && uid.isNotEmpty) {
+      final byUid = prefs.getDouble(_walletKeyFor(uid));
+      if (byUid != null) return byUid;
+    }
+    if (email != null && email.trim().isNotEmpty) {
+      final byEmail = prefs.getDouble(_walletKeyFor(email.trim().toLowerCase()));
+      if (byEmail != null) return byEmail;
+    }
+    return prefs.getDouble(_keyUserWallet);
+  }
+
+  Future<void> _signOutSupabaseIfDifferentEmail(String cleanEmail) async {
+    try {
+      final client = Supabase.instance.client;
+      final currentUser = client.auth.currentUser;
+      if (currentUser != null) {
+        final currentEmail = (currentUser.email ?? '').trim().toLowerCase();
+        if (currentEmail.isNotEmpty && currentEmail != cleanEmail) {
+          await client.auth.signOut();
+        }
+      }
+    } catch (_) {}
+  }
+
   // ─── DUAL DATABASE REGISTRATION (Lokal PostgreSQL + Online Supabase) ────────
   Future<Map<String, dynamic>> register({
     required String name,
@@ -156,9 +205,12 @@ class AuthService {
       };
     }
 
+    await _signOutSupabaseIfDifferentEmail(cleanEmail);
+
     bool localSuccess = false;
     bool onlineSuccess = false;
     String? token;
+    String? registeredUserId;
     bool isNetworkOffline = false;
 
     // 1. Simpan ke DATABASE ONLINE (Supabase Cloud PostgreSQL)
@@ -172,6 +224,8 @@ class AuthService {
 
       if (res.user != null) {
         onlineSuccess = true;
+        registeredUserId = res.user!.id;
+        await prefs.setString('$_keyUserIdByEmailPrefix$cleanEmail', res.user!.id);
         // Simpan data profil ke tabel public.profiles di Supabase
         try {
           await client.from('profiles').upsert({
@@ -231,11 +285,15 @@ class AuthService {
     if (token != null) {
       await prefs.setString(_keyJwtToken, token);
     }
+    final activeUid = registeredUserId ?? cleanEmail;
+    await prefs.setString(_keyUserId, activeUid);
     await prefs.setString(_keyUserName, cleanName);
+    await prefs.setString('${_keyUserName}_$activeUid', cleanName);
+    await prefs.remove(_keyUserPhoto);
     await prefs.setString(_keyUserEmail, cleanEmail);
     await prefs.setString(_keyPasswordHash, hashPassword(password));
     await prefs.setBool(_keyIsLoggedIn, true);
-    await prefs.setDouble(_keyUserWallet, 0.0);
+    await _saveWalletLocal(prefs, 0.0, uid: activeUid, email: cleanEmail);
 
     String message = 'Pendaftaran berhasil! Akun Anda aktif di database.';
     if (onlineSuccess && localSuccess) {
@@ -264,6 +322,8 @@ class AuthService {
     final prefs = await SharedPreferences.getInstance();
     final cleanEmail = email.trim().toLowerCase();
 
+    await _signOutSupabaseIfDifferentEmail(cleanEmail);
+
     bool isNetworkOffline = false;
     bool isCredentialWrong = false;
     String? supabaseErrorMessage;
@@ -280,16 +340,20 @@ class AuthService {
         await prefs.setBool(_keyIsLoggedIn, true);
         await prefs.setString(_keyUserEmail, cleanEmail);
         await prefs.setString(_keyUserId, res.user!.id);
+        await prefs.setString('$_keyUserIdByEmailPrefix$cleanEmail', res.user!.id);
         // Simpan hash password sebagai cache offline terverifikasi
         await prefs.setString(_keyPasswordHash, hashPassword(password));
-        var name = res.user!.userMetadata?['full_name'] ?? prefs.getString(_keyUserName) ?? 'Virtual Runner';
-        
+        var name = res.user!.userMetadata?['full_name'] ?? prefs.getString('${_keyUserName}_${res.user!.id}') ?? 'Virtual Runner';
+        bool walletLoadedFromCloud = false;
+        bool avatarLoadedFromCloud = false;
+
         // Ambil profil & saldo akun asli dari database Supabase
         try {
           final profileData = await client.from('profiles').select().eq('id', res.user!.id).maybeSingle();
           if (profileData != null) {
             final wallet = (profileData['wallet_usd'] as num?)?.toDouble() ?? 0.0;
-            await prefs.setDouble(_keyUserWallet, wallet);
+            await _saveWalletLocal(prefs, wallet, uid: res.user!.id, email: cleanEmail);
+            walletLoadedFromCloud = true;
             if (profileData['full_name'] != null && (profileData['full_name'] as String).isNotEmpty) {
               name = profileData['full_name'];
             }
@@ -297,11 +361,38 @@ class AuthService {
               final avatar = profileData['avatar_url'].toString();
               await prefs.setString(_keyUserPhoto, avatar);
               await prefs.setString('${_keyUserPhoto}_${res.user!.id}', avatar);
+              avatarLoadedFromCloud = true;
             }
           }
         } catch (_) {}
 
+        if (!avatarLoadedFromCloud) {
+          final savedPhoto = prefs.getString('${_keyUserPhoto}_${res.user!.id}');
+          if (savedPhoto != null && savedPhoto.isNotEmpty) {
+            await prefs.setString(_keyUserPhoto, savedPhoto);
+          } else {
+            await prefs.remove(_keyUserPhoto);
+          }
+        }
+
+        if (!walletLoadedFromCloud) {
+          final fallbackWallet = _readPersistedWallet(
+            prefs,
+            uid: res.user!.id,
+            email: cleanEmail,
+          ) ?? 0.0;
+          await _saveWalletLocal(prefs, fallbackWallet, uid: res.user!.id, email: cleanEmail);
+        }
+
+        if ((prefs.getBool(_keyBiometricEnabled) ?? false) &&
+            (prefs.getString(_keyBiometricUserEmail) == null ||
+                prefs.getString(_keyBiometricUserEmail) == cleanEmail)) {
+          await prefs.setString(_keyBiometricUserId, res.user!.id);
+          await prefs.setString(_keyBiometricUserEmail, cleanEmail);
+        }
+
         await prefs.setString(_keyUserName, name);
+        await prefs.setString('${_keyUserName}_${res.user!.id}', name);
         return {
           'success': true,
           'source': 'online',
@@ -345,10 +436,22 @@ class AuthService {
           final data = jsonDecode(response.body);
           if (data['token'] != null) {
             await prefs.setString(_keyJwtToken, data['token']);
+            final savedUid = prefs.getString('$_keyUserIdByEmailPrefix$cleanEmail') ?? cleanEmail;
             if (data['user'] != null) {
-              await prefs.setString(_keyUserName, data['user']['full_name'] ?? 'Virtual Runner');
+              final localName = data['user']['full_name'] ?? 'Virtual Runner';
+              await prefs.setString(_keyUserName, localName);
+              await prefs.setString('${_keyUserName}_$savedUid', localName);
               await prefs.setString(_keyUserEmail, data['user']['email'] ?? cleanEmail);
             }
+            await prefs.setString(_keyUserId, savedUid);
+            final savedPhoto = prefs.getString('${_keyUserPhoto}_$savedUid');
+            if (savedPhoto != null && savedPhoto.isNotEmpty) {
+              await prefs.setString(_keyUserPhoto, savedPhoto);
+            } else {
+              await prefs.remove(_keyUserPhoto);
+            }
+            final savedWallet = _readPersistedWallet(prefs, uid: savedUid, email: cleanEmail) ?? 0.0;
+            await _saveWalletLocal(prefs, savedWallet, uid: savedUid, email: cleanEmail);
             await prefs.setString(_keyPasswordHash, hashPassword(password));
             await prefs.setBool(_keyIsLoggedIn, true);
             return {'success': true, 'source': 'local', 'message': 'Login berhasil via Database Lokal!'};
@@ -364,6 +467,20 @@ class AuthService {
     final savedHash = prefs.getString(_keyPasswordHash);
 
     if (savedEmail != null && savedEmail == cleanEmail && savedHash == hashPassword(password)) {
+      final savedUid = prefs.getString('$_keyUserIdByEmailPrefix$cleanEmail') ?? cleanEmail;
+      await prefs.setString(_keyUserId, savedUid);
+      final savedName = prefs.getString('${_keyUserName}_$savedUid');
+      if (savedName != null && savedName.isNotEmpty) {
+        await prefs.setString(_keyUserName, savedName);
+      }
+      final savedPhoto = prefs.getString('${_keyUserPhoto}_$savedUid');
+      if (savedPhoto != null && savedPhoto.isNotEmpty) {
+        await prefs.setString(_keyUserPhoto, savedPhoto);
+      } else {
+        await prefs.remove(_keyUserPhoto);
+      }
+      final savedWallet = _readPersistedWallet(prefs, uid: savedUid, email: cleanEmail) ?? 0.0;
+      await _saveWalletLocal(prefs, savedWallet, uid: savedUid, email: cleanEmail);
       await prefs.setBool(_keyIsLoggedIn, true);
       return {
         'success': true,
@@ -445,25 +562,83 @@ class AuthService {
     };
   }
 
-  // Login menggunakan Sidik Jari
-  Future<bool> loginWithBiometrics() async {
+  /// Memulihkan sesi pengguna biometrik ke SharedPreferences & menyinkronkan profil.
+  @visibleForTesting
+  Future<bool> restoreBiometricSession() async {
     final prefs = await SharedPreferences.getInstance();
     final isEnabled = prefs.getBool(_keyBiometricEnabled) ?? false;
-    final savedEmail = prefs.getString(_keyUserEmail);
+    final bioEmail = prefs.getString(_keyBiometricUserEmail) ?? prefs.getString(_keyUserEmail);
 
-    if (!isEnabled || savedEmail == null) {
+    if (!isEnabled || bioEmail == null || bioEmail.trim().isEmpty) {
       return false;
     }
 
-    final authenticated = await authenticateWithBiometrics(
+    final cleanEmail = bioEmail.trim().toLowerCase();
+    String? bioUid = prefs.getString(_keyBiometricUserId);
+    bioUid ??= prefs.getString('$_keyUserIdByEmailPrefix$cleanEmail');
+    if (bioUid == null || bioUid.isEmpty) {
+      try {
+        final supaUser = Supabase.instance.client.auth.currentUser;
+        if (supaUser != null && (supaUser.email ?? '').trim().toLowerCase() == cleanEmail) {
+          bioUid = supaUser.id;
+        }
+      } catch (_) {}
+    }
+    bioUid ??= cleanEmail;
+
+    await prefs.setBool(_keyIsLoggedIn, true);
+    await prefs.setString(_keyUserEmail, cleanEmail);
+    await prefs.setString(_keyUserId, bioUid);
+
+    final savedName = prefs.getString('${_keyUserName}_$bioUid');
+    if (savedName != null && savedName.isNotEmpty) {
+      await prefs.setString(_keyUserName, savedName);
+    }
+    final savedPhoto = prefs.getString('${_keyUserPhoto}_$bioUid');
+    if (savedPhoto != null && savedPhoto.isNotEmpty) {
+      await prefs.setString(_keyUserPhoto, savedPhoto);
+    } else {
+      await prefs.remove(_keyUserPhoto);
+    }
+
+    final restoredWallet = _readPersistedWallet(prefs, uid: bioUid, email: cleanEmail) ?? 0.0;
+    await _saveWalletLocal(prefs, restoredWallet, uid: bioUid, email: cleanEmail);
+
+    // Sinkronkan saldo & profil terbaru dari Supabase Cloud jika online
+    try {
+      await getUserProfile();
+    } catch (_) {}
+
+    return true;
+  }
+
+  // Login menggunakan Sidik Jari dengan hasil diagnostik detail
+  Future<BiometricAuthResult> loginWithBiometricsDetail() async {
+    final prefs = await SharedPreferences.getInstance();
+    final isEnabled = prefs.getBool(_keyBiometricEnabled) ?? false;
+    final bioEmail = prefs.getString(_keyBiometricUserEmail) ?? prefs.getString(_keyUserEmail);
+
+    if (!isEnabled || bioEmail == null || bioEmail.trim().isEmpty) {
+      return const BiometricAuthResult(
+        success: false,
+        errorMessage: 'Login sidik jari belum diaktifkan untuk akun ini.',
+      );
+    }
+
+    final res = await authenticateWithBiometricsDetail(
       reason: 'Pindai sidik jari Anda untuk masuk ke Global Virtual Race',
     );
 
-    if (authenticated) {
-      await prefs.setBool(_keyIsLoggedIn, true);
-      return true;
+    if (res.success) {
+      await restoreBiometricSession();
     }
-    return false;
+    return res;
+  }
+
+  // Login menggunakan Sidik Jari
+  Future<bool> loginWithBiometrics() async {
+    final res = await loginWithBiometricsDetail();
+    return res.success;
   }
 
   // Mengatur status Biometrik dari Menu Profil (kompatibilitas)
@@ -484,10 +659,26 @@ class AuthService {
       if (res.success) {
         await prefs.setBool(_keyBiometricEnabled, true);
         await prefs.setString('biometric_enrolled_at', DateTime.now().toIso8601String());
+
+        final uid = await getCurrentUserId();
+        final email = prefs.getString(_keyUserEmail);
+        if (uid != null && uid.isNotEmpty) {
+          await prefs.setString(_keyBiometricUserId, uid);
+        }
+        if (email != null && email.trim().isNotEmpty) {
+          await prefs.setString(_keyBiometricUserEmail, email.trim().toLowerCase());
+        }
+        final currentWallet = prefs.getDouble(_keyUserWallet);
+        if (currentWallet != null) {
+          await _saveWalletLocal(prefs, currentWallet, uid: uid, email: email);
+        }
       }
       return res;
     } else {
       await prefs.setBool(_keyBiometricEnabled, false);
+      await prefs.remove('biometric_enrolled_at');
+      await prefs.remove(_keyBiometricUserId);
+      await prefs.remove(_keyBiometricUserEmail);
       return const BiometricAuthResult(success: true);
     }
   }
@@ -497,23 +688,39 @@ class AuthService {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_keyBiometricEnabled, false);
     await prefs.remove('biometric_enrolled_at');
+    await prefs.remove(_keyBiometricUserId);
+    await prefs.remove(_keyBiometricUserEmail);
   }
 
   // Cek Status Login Saat Buka Aplikasi
   Future<bool> isLoggedIn() async {
     final prefs = await SharedPreferences.getInstance();
-    final localLoggedIn = prefs.getBool(_keyIsLoggedIn) ?? false;
-    try {
-      final session = Supabase.instance.client.auth.currentSession;
-      if (session != null) return true;
-    } catch (_) {}
-    return localLoggedIn;
+    return prefs.getBool(_keyIsLoggedIn) ?? false;
   }
 
-  // Cek Apakah Biometrik Diaktifkan di Profil
+  // Cek Apakah Biometrik Diaktifkan (global/perangkat untuk layar Login)
   Future<bool> isBiometricEnabled() async {
     final prefs = await SharedPreferences.getInstance();
     return prefs.getBool(_keyBiometricEnabled) ?? false;
+  }
+
+  // Cek Apakah Biometrik Terdaftar untuk Akun yang Sedang Login (untuk layar Profil)
+  Future<bool> isBiometricEnabledForCurrentUser() async {
+    final prefs = await SharedPreferences.getInstance();
+    final isEnabled = prefs.getBool(_keyBiometricEnabled) ?? false;
+    if (!isEnabled) return false;
+
+    final bioUid = prefs.getString(_keyBiometricUserId);
+    final bioEmail = prefs.getString(_keyBiometricUserEmail);
+    if ((bioUid == null || bioUid.isEmpty) && (bioEmail == null || bioEmail.isEmpty)) {
+      return true;
+    }
+
+    final currentUid = await getCurrentUserId();
+    final currentEmail = (prefs.getString(_keyUserEmail) ?? '').trim().toLowerCase();
+    final matchesUid = bioUid != null && bioUid.isNotEmpty && bioUid == currentUid;
+    final matchesEmail = bioEmail != null && bioEmail.isNotEmpty && bioEmail == currentEmail;
+    return matchesUid || matchesEmail;
   }
 
   // Sinkronisasi saldo akun ke Supabase Cloud
@@ -521,19 +728,11 @@ class AuthService {
     try {
       final client = Supabase.instance.client;
       final user = client.auth.currentUser;
-      final prefs = await SharedPreferences.getInstance();
-      final email = prefs.getString(_keyUserEmail);
-      final uid = await getCurrentUserId();
-
       if (user != null) {
         await client.from('profiles').update({'wallet_usd': newWallet}).eq('id', user.id);
-      } else if (uid != null && uid.isNotEmpty) {
-        await client.from('profiles').update({'wallet_usd': newWallet}).eq('id', uid);
-      } else if (email != null && email.isNotEmpty) {
-        await client.from('profiles').update({'wallet_usd': newWallet}).eq('email', email);
       }
     } catch (e) {
-      debugPrint('[AuthService] Sync wallet error: $e');
+      // Offline fallback
     }
   }
 
@@ -541,64 +740,61 @@ class AuthService {
   Future<Map<String, dynamic>> getUserProfile() async {
     final prefs = await SharedPreferences.getInstance();
     final uid = await getCurrentUserId();
-    final email = prefs.getString(_keyUserEmail);
-    final userSpecificKey = uid ?? email;
-
-    // Utamakan saldo spesifik akun pengguna
-    double wallet = (userSpecificKey != null ? prefs.getDouble('${_keyUserWallet}_$userSpecificKey') : null) ??
-        prefs.getDouble(_keyUserWallet) ??
+    final email = prefs.getString(_keyUserEmail) ?? '';
+    double wallet = prefs.getDouble(_keyUserWallet) ??
+        _readPersistedWallet(prefs, uid: uid, email: email) ??
         0.0;
     String name = (uid != null ? prefs.getString('${_keyUserName}_$uid') : null) ??
         prefs.getString(_keyUserName) ??
         '';
-    String photo = (uid != null ? prefs.getString('${_keyUserPhoto}_$uid') : null) ??
-        prefs.getString(_keyUserPhoto) ??
-        '';
+    String photo = uid != null
+        ? (prefs.getString('${_keyUserPhoto}_$uid') ?? '')
+        : (prefs.getString(_keyUserPhoto) ?? '');
 
     // Tarik saldo & profil terbaru dari Supabase jika online
     try {
       final client = Supabase.instance.client;
       final user = client.auth.currentUser;
-      final queryId = user?.id ?? uid;
-
-      dynamic profileData;
-      if (queryId != null && queryId.isNotEmpty) {
-        profileData = await client
+      Map<String, dynamic>? data;
+      if (user != null) {
+        data = await client
             .from('profiles')
             .select()
-            .eq('id', queryId)
+            .eq('id', user.id)
             .maybeSingle()
-            .timeout(const Duration(seconds: 3));
-      } else if (email != null && email.isNotEmpty) {
-        profileData = await client
+            .timeout(const Duration(seconds: 2));
+      } else if (email.isNotEmpty) {
+        data = await client
             .from('profiles')
             .select()
             .eq('email', email)
             .maybeSingle()
-            .timeout(const Duration(seconds: 3));
+            .timeout(const Duration(seconds: 2));
       }
 
-      if (profileData != null) {
-        if (profileData['wallet_usd'] != null) {
-          final cloudWallet = (profileData['wallet_usd'] as num).toDouble();
-          // Jika di cloud nilainya lebih besar atau saldo lokal belum ada, sinkronkan
-          wallet = cloudWallet;
-          await prefs.setDouble(_keyUserWallet, wallet);
-          if (userSpecificKey != null) {
-            await prefs.setDouble('${_keyUserWallet}_$userSpecificKey', wallet);
+      if (data != null) {
+        final resolvedUid = data['id']?.toString() ?? uid;
+        if (resolvedUid != null && resolvedUid.isNotEmpty) {
+          await prefs.setString(_keyUserId, resolvedUid);
+          if (email.isNotEmpty) {
+            await prefs.setString('$_keyUserIdByEmailPrefix$email', resolvedUid);
           }
         }
-        if (profileData['full_name'] != null && (profileData['full_name'] as String).isNotEmpty) {
-          name = profileData['full_name'];
-          await prefs.setString(_keyUserName, name);
-          if (uid != null) await prefs.setString('${_keyUserName}_$uid', name);
+        if (data['wallet_usd'] != null) {
+          wallet = (data['wallet_usd'] as num).toDouble();
+          await _saveWalletLocal(prefs, wallet, uid: resolvedUid, email: email);
         }
-        if (profileData['avatar_url'] != null && (profileData['avatar_url'] as String).isNotEmpty) {
-          final cloudPhoto = profileData['avatar_url'] as String;
+        if (data['full_name'] != null && (data['full_name'] as String).isNotEmpty) {
+          name = data['full_name'];
+          await prefs.setString(_keyUserName, name);
+          if (resolvedUid != null) await prefs.setString('${_keyUserName}_$resolvedUid', name);
+        }
+        if (data['avatar_url'] != null && (data['avatar_url'] as String).isNotEmpty) {
+          final cloudPhoto = data['avatar_url'] as String;
           if (photo.isEmpty || photo.startsWith('http') || !File(photo).existsSync()) {
             photo = cloudPhoto;
             await prefs.setString(_keyUserPhoto, photo);
-            if (uid != null) await prefs.setString('${_keyUserPhoto}_$uid', photo);
+            if (resolvedUid != null) await prefs.setString('${_keyUserPhoto}_$resolvedUid', photo);
           }
         }
       }
@@ -606,10 +802,10 @@ class AuthService {
 
     return {
       'name': name,
-      'email': prefs.getString(_keyUserEmail) ?? '',
+      'email': email,
       'wallet': wallet,
       'photo': photo,
-      'isBiometricEnabled': prefs.getBool(_keyBiometricEnabled) ?? false,
+      'isBiometricEnabled': await isBiometricEnabledForCurrentUser(),
     };
   }
 
@@ -701,16 +897,11 @@ class AuthService {
     final prefs = await SharedPreferences.getInstance();
     final uid = await getCurrentUserId();
     final email = prefs.getString(_keyUserEmail);
-    final userSpecificKey = uid ?? email;
-
-    final current = (userSpecificKey != null ? prefs.getDouble('${_keyUserWallet}_$userSpecificKey') : null) ??
-        prefs.getDouble(_keyUserWallet) ??
+    final current = prefs.getDouble(_keyUserWallet) ??
+        _readPersistedWallet(prefs, uid: uid, email: email) ??
         0.0;
     final updated = _round4(current + usd);
-    await prefs.setDouble(_keyUserWallet, updated);
-    if (userSpecificKey != null) {
-      await prefs.setDouble('${_keyUserWallet}_$userSpecificKey', updated);
-    }
+    await _saveWalletLocal(prefs, updated, uid: uid, email: email);
     await _syncWalletToCloud(updated);
   }
 
@@ -719,29 +910,62 @@ class AuthService {
     final prefs = await SharedPreferences.getInstance();
     final uid = await getCurrentUserId();
     final email = prefs.getString(_keyUserEmail);
-    final userSpecificKey = uid ?? email;
-
-    final current = (userSpecificKey != null ? prefs.getDouble('${_keyUserWallet}_$userSpecificKey') : null) ??
-        prefs.getDouble(_keyUserWallet) ??
+    final current = prefs.getDouble(_keyUserWallet) ??
+        _readPersistedWallet(prefs, uid: uid, email: email) ??
         0.0;
     if (usd <= 0 || current + 0.0001 < usd) return false;
     final updated = _round4(current - usd);
-    await prefs.setDouble(_keyUserWallet, updated);
-    if (userSpecificKey != null) {
-      await prefs.setDouble('${_keyUserWallet}_$userSpecificKey', updated);
-    }
+    await _saveWalletLocal(prefs, updated, uid: uid, email: email);
     await _syncWalletToCloud(updated);
     return true;
   }
 
-  // Logout Saja (Simpan saldo akun aman di penyimpanan spesifik user, bersihkan session active)
+  // Logout Saja (Bersihkan cache sesi aktif sambil menjaga cadangan data per-akun)
   Future<void> logout() async {
     final prefs = await SharedPreferences.getInstance();
+    final uid = await getCurrentUserId();
+    final email = prefs.getString(_keyUserEmail);
+    final currentWallet = prefs.getDouble(_keyUserWallet);
+    if (currentWallet != null) {
+      await _saveWalletLocal(prefs, currentWallet, uid: uid, email: email);
+    }
+
+    if (uid != null && uid.isNotEmpty) {
+      final currentName = prefs.getString(_keyUserName);
+      if (currentName != null && currentName.isNotEmpty) {
+        await prefs.setString('${_keyUserName}_$uid', currentName);
+      }
+      final currentPhoto = prefs.getString(_keyUserPhoto);
+      if (currentPhoto != null && currentPhoto.isNotEmpty) {
+        await prefs.setString('${_keyUserPhoto}_$uid', currentPhoto);
+      }
+    }
+
+    final bioEnabledForCurrent = await isBiometricEnabledForCurrentUser();
+    if (bioEnabledForCurrent) {
+      if ((prefs.getString(_keyBiometricUserId) ?? '').isEmpty &&
+          uid != null &&
+          uid.isNotEmpty) {
+        await prefs.setString(_keyBiometricUserId, uid);
+      }
+      if ((prefs.getString(_keyBiometricUserEmail) ?? '').isEmpty &&
+          email != null &&
+          email.trim().isNotEmpty) {
+        await prefs.setString(_keyBiometricUserEmail, email.trim().toLowerCase());
+      }
+    }
+
     await prefs.setBool(_keyIsLoggedIn, false);
     await prefs.remove(_keyUserWallet);
-    try {
-      await Supabase.instance.client.auth.signOut();
-    } catch (_) {}
+    await prefs.remove(_keyUserId);
+    await prefs.remove(_keyUserName);
+    await prefs.remove(_keyUserPhoto);
+
+    if (!bioEnabledForCurrent) {
+      try {
+        await Supabase.instance.client.auth.signOut();
+      } catch (_) {}
+    }
   }
 
   // Hapus Akun & Bersihkan Seluruh Data Lokal

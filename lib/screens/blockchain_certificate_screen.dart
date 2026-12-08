@@ -7,6 +7,7 @@ import '../theme/duo_theme.dart';
 import 'finisher_certificate_screen.dart';
 import 'certificate_scanner_screen.dart';
 import '../utils/human_error.dart';
+import '../utils/safe_url_launcher.dart';
 
 class BlockchainCertificateScreen extends StatefulWidget {
   final BlockchainService blockchainService;
@@ -60,14 +61,21 @@ class _BlockchainCertificateScreenState extends State<BlockchainCertificateScree
 
     if (res != null && res['success'] == true) {
       setState(_revalidate);
+      final alreadyMinted = res['alreadyMinted'] == true;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           backgroundColor: palette.questGreen,
-          content: const Row(
+          content: Row(
             children: [
-              Icon(Icons.check_circle_rounded, color: Colors.white),
-              SizedBox(width: 8),
-              Expanded(child: Text('Medali berhasil dicetak on-chain di Polygon Amoy!')),
+              const Icon(Icons.check_circle_rounded, color: Colors.white),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  alreadyMinted
+                      ? 'Medali ini sudah tercatat on-chain di Polygon Amoy!'
+                      : 'Medali berhasil dicetak on-chain di Polygon Amoy!',
+                ),
+              ),
             ],
           ),
           behavior: SnackBarBehavior.floating,
@@ -780,8 +788,11 @@ class _BlockchainCertificateScreenState extends State<BlockchainCertificateScree
                                                   targetUrl =
                                                       'https://amoy.polygonscan.com/address/${BlockchainService.medalContractAddress}';
                                                 }
-                                                launchUrl(Uri.parse(targetUrl),
-                                                    mode: LaunchMode.externalApplication);
+                                                SafeUrlLauncher.open(
+                                                  context,
+                                                  targetUrl,
+                                                  errorMessage: 'Tidak dapat membuka penjelajah transaksi Polygonscan.',
+                                                );
                                               },
                                               child: Container(
                                                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),

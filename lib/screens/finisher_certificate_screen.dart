@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:qr_flutter/qr_flutter.dart';
-import 'package:url_launcher/url_launcher.dart';
+import '../utils/safe_url_launcher.dart';
 
 import '../models/blockchain_record.dart';
 import '../services/blockchain_service.dart';
@@ -340,8 +340,11 @@ class _FinisherCertificateScreenState extends State<FinisherCertificateScreen> {
                 textColor: Colors.white,
                 icon: const Icon(Icons.open_in_browser_rounded, color: Colors.white, size: 20),
                 onPressed: () async {
-                  final uri = Uri.parse(block.polygonscanUrl!);
-                  await launchUrl(uri, mode: LaunchMode.externalApplication);
+                  await SafeUrlLauncher.open(
+                    context,
+                    block.polygonscanUrl,
+                    errorMessage: 'Tidak dapat membuka halaman Polygonscan.',
+                  );
                 },
               ),
               const SizedBox(height: 12),

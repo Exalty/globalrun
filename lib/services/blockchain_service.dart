@@ -29,6 +29,7 @@ class BlockchainService {
       'Global Virtual Race Foundation Genesis Block';
 
   final List<Block> _chain = [];
+  String? _loadedStorageKey;
 
   /// Selesai saat ledger sudah dimuat dari penyimpanan.
   /// Semua pemanggil yang butuh data rantai harus `await ready` dulu.
@@ -56,17 +57,18 @@ class BlockchainService {
   }
 
   Future<void> _initLedger() async {
+    final storageKey = await _getStorageKey();
     try {
-      final storageKey = await _getStorageKey();
       final prefs = await SharedPreferences.getInstance();
       var jsonList = prefs.getStringList(storageKey);
 
-      // Migrasi jika key akun ini masih kosong, periksa data di key lama
+      // Migrasi jika key akun ini masih kosong, periksa data di key lama (sekali pakai)
       if (jsonList == null || jsonList.isEmpty) {
         final legacyList = prefs.getStringList('global_race_blockchain_ledger');
         if (legacyList != null && legacyList.isNotEmpty) {
           jsonList = legacyList;
           await prefs.setStringList(storageKey, legacyList);
+          await prefs.remove('global_race_blockchain_ledger');
         }
       }
 
@@ -75,6 +77,7 @@ class BlockchainService {
         for (final item in jsonList) {
           _chain.add(Block.fromJson(jsonDecode(item) as Map<String, dynamic>));
         }
+        _loadedStorageKey = storageKey;
         return;
       }
     } catch (e) {
@@ -83,6 +86,7 @@ class BlockchainService {
 
     _chain.clear();
     _chain.add(_createGenesisBlock());
+    _loadedStorageKey = storageKey;
     await _saveLedger();
   }
 
@@ -97,7 +101,13 @@ class BlockchainService {
   Future<void> clearLedger() async {
     _chain.clear();
     _chain.add(_createGenesisBlock());
+    _loadedStorageKey = await _getStorageKey();
     await _saveLedger();
+  }
+
+  void clearMemoryCache() {
+    _chain.clear();
+    _loadedStorageKey = null;
   }
 
   Future<void> reloadForUser() async {
@@ -168,6 +178,10 @@ class BlockchainService {
     required double avgSpeedKmh,
   }) async {
     await ready; // pastikan ledger sudah dimuat
+    final currentKey = await _getStorageKey();
+    if (_loadedStorageKey != currentKey) {
+      await reloadForUser();
+    }
 
     // Bagian di bawah ini sengaja tanpa `await` sampai _chain.add(...),
     // supaya dua mint bersamaan tidak bisa menghasilkan index yang sama.
@@ -291,16 +305,19 @@ class BlockchainService {
 
         if (response.statusCode == 200) {
           final data = jsonDecode(response.body);
-          if (data['success'] == true && data['txHash'] != null) {
-            final txHash = data['txHash'] as String;
+          final txHash = data['txHash'] as String?;
+          final alreadyMinted = data['alreadyMinted'] == true;
+          if (data['success'] == true && (txHash != null || alreadyMinted)) {
             final scanUrl = (data['polygonscanUrl'] as String?) ??
-                'https://amoy.polygonscan.com/tx/$txHash';
+                (txHash != null
+                    ? 'https://amoy.polygonscan.com/tx/$txHash'
+                    : 'https://amoy.polygonscan.com/address/$medalContractAddress');
 
             // Perbarui blok di dalam ledger memori & lokal
             final idx = _chain.indexWhere((b) => b.hash == block.hash);
             if (idx != -1) {
               _chain[idx] = _chain[idx].copyWith(
-                polygonTxHash: txHash,
+                polygonTxHash: txHash ?? _chain[idx].polygonTxHash,
                 polygonscanUrl: scanUrl,
               );
               await _saveLedger();
@@ -308,11 +325,13 @@ class BlockchainService {
 
             return {
               'success': true,
+              'alreadyMinted': alreadyMinted,
               'txHash': txHash,
               'polygonscanUrl': scanUrl,
             };
           } else {
             lastErr = data['message'] ?? 'Respons server tidak valid';
+            break;
           }
         } else {
           try {
@@ -320,6 +339,9 @@ class BlockchainService {
             lastErr = data['message'] ?? 'HTTP ${response.statusCode}';
           } catch (_) {
             lastErr = 'HTTP ${response.statusCode}';
+          }
+          if (response.statusCode != 404) {
+            break;
           }
         }
       } catch (e) {

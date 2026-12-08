@@ -1,4 +1,4 @@
-import 'package:url_launcher/url_launcher.dart';
+import '../utils/safe_url_launcher.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
@@ -118,7 +118,7 @@ class RunSummaryScreen extends StatelessWidget {
                 if (record.blockHash != null) ...[
                   const SizedBox(height: 16),
                   Text(
-                    'Blok #${record.blockIndex}  ${record.blockHash!.substring(0, 24)}...',
+                    'Blok #${record.blockIndex}  ${record.blockHash!.length > 24 ? '${record.blockHash!.substring(0, 24)}...' : record.blockHash!}',
                     style: TextStyle(
                         color: palette.textMuted, fontSize: 11, fontFamily: 'monospace'),
                   ),
@@ -128,9 +128,10 @@ class RunSummaryScreen extends StatelessWidget {
                     record.polygonscanUrl!.isNotEmpty) ...[
                   const SizedBox(height: 8),
                   InkWell(
-                    onTap: () => launchUrl(
-                      Uri.parse(record.polygonscanUrl!),
-                      mode: LaunchMode.externalApplication,
+                    onTap: () => SafeUrlLauncher.open(
+                      context,
+                      record.polygonscanUrl,
+                      errorMessage: 'Tidak dapat membuka halaman Polygonscan.',
                     ),
                     child: const Row(
                       mainAxisSize: MainAxisSize.min,

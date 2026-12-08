@@ -1,3 +1,4 @@
+import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
@@ -20,8 +21,22 @@ import 'services/event_service.dart';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Load environment variables from .env file
-  await dotenv.load(fileName: '.env');
+  FlutterError.onError = (FlutterErrorDetails details) {
+    FlutterError.presentError(details);
+    debugPrint('FlutterError: ${details.exceptionAsString()}');
+  };
+  PlatformDispatcher.instance.onError = (Object error, StackTrace stack) {
+    debugPrint('Unhandled async error: $error');
+    return true;
+  };
+
+  // Load environment variables from .env file safely
+  try {
+    await dotenv.load(fileName: '.env');
+  } catch (e) {
+    debugPrint('Env load error (fallback empty env): $e');
+    dotenv.loadFromString(envString: '', isOptional: true);
+  }
 
   // Inisialisasi Supabase Cloud
   final supabaseUrl = dotenv.env['SUPABASE_URL'];
@@ -31,7 +46,7 @@ void main() async {
       await Supabase.initialize(
         url: supabaseUrl,
         anonKey: supabaseAnonKey,
-      );
+      ).timeout(const Duration(seconds: 6));
     } catch (e) {
       debugPrint('Supabase init error: $e');
     }
@@ -106,6 +121,10 @@ class _GlobalVirtualRaceAppState extends State<GlobalVirtualRaceApp> {
 
   Future<void> _checkInitialAuth() async {
     final loggedIn = await widget.authService.isLoggedIn();
+    if (loggedIn) {
+      await widget.blockchainService.reloadForUser();
+      await NotificationService().reloadForUser();
+    }
     if (mounted) {
       setState(() {
         _isLoggedIn = loggedIn;
@@ -115,11 +134,16 @@ class _GlobalVirtualRaceAppState extends State<GlobalVirtualRaceApp> {
   }
 
   void _handleLoginSuccess() {
+    widget.blockchainService.reloadForUser();
+    NotificationService().reloadForUser();
     setState(() => _isLoggedIn = true);
   }
 
   Future<void> _handleLogout() async {
     await widget.authService.logout();
+    widget.aiCoachService.clearHistory();
+    widget.blockchainService.clearMemoryCache();
+    NotificationService().clearMemoryCache();
     if (mounted) {
       setState(() => _isLoggedIn = false);
     }

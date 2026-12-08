@@ -4,6 +4,7 @@ import '../services/blockchain_service.dart';
 import '../services/run_history_service.dart';
 import 'run_summary_screen.dart';
 import '../theme/duo_theme.dart';
+import '../utils/human_error.dart';
 
 /// Daftar riwayat lari. Dibuka dari kotak Statistik Kompetisi di ProfileScreen:
 /// Navigator.push(context, MaterialPageRoute(builder: (_) => RunHistoryScreen(blockchainService: ...)));
@@ -56,6 +57,31 @@ class _RunHistoryScreenState extends State<RunHistoryScreen> {
           if (snap.connectionState != ConnectionState.done) {
             return const Center(child: CircularProgressIndicator());
           }
+          if (snap.hasError) {
+            return Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      HumanError.toMessage(
+                        snap.error,
+                        defaultMessage: 'Gagal memuat riwayat lari.',
+                      ),
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: palette.textSecondary),
+                    ),
+                    const SizedBox(height: 12),
+                    TextButton(
+                      onPressed: _reload,
+                      child: const Text('Coba Lagi'),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }
           final runs = snap.data ?? [];
           if (runs.isEmpty) {
             return Center(
@@ -79,8 +105,23 @@ class _RunHistoryScreenState extends State<RunHistoryScreen> {
                   child: const Icon(Icons.delete_rounded, color: Colors.white),
                 ),
                 onDismissed: (_) async {
-                  await RunHistoryService().delete(r.id);
-                  _reload();
+                  final messenger = ScaffoldMessenger.of(context);
+                  try {
+                    await RunHistoryService().delete(r.id);
+                  } catch (e) {
+                    if (mounted) {
+                      messenger.showSnackBar(
+                        SnackBar(
+                          content: Text(HumanError.toMessage(
+                            e,
+                            defaultMessage: 'Gagal menghapus riwayat lari.',
+                          )),
+                          behavior: SnackBarBehavior.floating,
+                        ),
+                      );
+                    }
+                  }
+                  if (mounted) _reload();
                 },
                 child: InkWell(
                   borderRadius: BorderRadius.circular(14),

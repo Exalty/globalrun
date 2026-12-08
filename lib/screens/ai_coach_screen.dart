@@ -3,6 +3,7 @@ import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../services/ai_coach_service.dart';
 import '../theme/duo_theme.dart';
+import '../utils/human_error.dart';
 
 class AiCoachScreen extends StatefulWidget {
   final AiCoachService coachService;
@@ -119,7 +120,10 @@ class _AiCoachScreenState extends State<AiCoachScreen> {
       setState(() {
         _messages.add(AiMessage(
             sender: 'ai',
-            text: 'Maaf, terjadi kendala saat memproses: $e',
+            text: HumanError.toMessage(
+              e,
+              defaultMessage: 'Maaf, terjadi kendala sementara saat memproses pertanyaanmu. Silakan coba lagi.',
+            ),
             timestamp: DateTime.now()));
         _isLoading = false;
       });

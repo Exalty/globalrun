@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:runcompete/utils/human_error.dart';
+import 'package:runcompete/utils/safe_url_launcher.dart';
 
 void main() {
   group('HumanError Translation Tests', () {
@@ -73,6 +74,27 @@ void main() {
       expect(HumanError.isOfflineOrMaintenance("Failed host lookup"), isTrue);
       expect(HumanError.isOfflineOrMaintenance("Project is paused"), isTrue);
       expect(HumanError.isOfflineOrMaintenance("Invalid login credentials"), isFalse);
+    });
+  });
+
+  group('SafeUrlLauncher URI validation tests', () {
+    test('Accepts valid http and https URIs', () {
+      expect(
+        SafeUrlLauncher.parseSafeHttpUri('https://amoy.polygonscan.com/tx/0xabc')?.host,
+        equals('amoy.polygonscan.com'),
+      );
+      expect(
+        SafeUrlLauncher.parseSafeHttpUri('  http://example.com/race  ')?.scheme,
+        equals('http'),
+      );
+    });
+
+    test('Rejects null, empty, and unsafe non-http schemes', () {
+      expect(SafeUrlLauncher.parseSafeHttpUri(null), isNull);
+      expect(SafeUrlLauncher.parseSafeHttpUri('   '), isNull);
+      expect(SafeUrlLauncher.parseSafeHttpUri('javascript:alert(1)'), isNull);
+      expect(SafeUrlLauncher.parseSafeHttpUri('file:///etc/passwd'), isNull);
+      expect(SafeUrlLauncher.parseSafeHttpUri('https://'), isNull);
     });
   });
 }

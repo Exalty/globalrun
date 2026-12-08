@@ -1,8 +1,9 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:url_launcher/url_launcher.dart';
+import '../utils/safe_url_launcher.dart';
 
 import '../models/race_event.dart';
 import '../models/run_record.dart';
@@ -26,11 +27,13 @@ import '../theme/duo_theme.dart';
 class HomeScreen extends StatefulWidget {
   final BlockchainService blockchainService;
   final AiCoachService aiCoachService;
+  final ValueListenable<int>? refreshListenable;
 
   const HomeScreen({
     super.key,
     required this.blockchainService,
     required this.aiCoachService,
+    this.refreshListenable,
   });
 
   @override
@@ -85,14 +88,20 @@ class _HomeScreenState extends State<HomeScreen> {
     } catch (_) {}
   }
 
+  Future<String> _hideBalanceKey() async {
+    final uid = await AuthService().getCurrentUserId();
+    return (uid != null && uid.isNotEmpty) ? '${_prefHideBalance}_$uid' : _prefHideBalance;
+  }
+
   Future<void> _loadWalletAndPrefs() async {
     try {
       final prefs = await SharedPreferences.getInstance();
+      final hideKey = await _hideBalanceKey();
       final profile = await AuthService().getUserProfile();
       if (mounted) {
         setState(() {
           _userWalletUsd = (profile['wallet'] as num?)?.toDouble() ?? 0.0;
-          _isBalanceHidden = prefs.getBool(_prefHideBalance) ?? false;
+          _isBalanceHidden = prefs.getBool(hideKey) ?? false;
         });
       }
     } catch (_) {}
@@ -105,7 +114,8 @@ class _HomeScreenState extends State<HomeScreen> {
     });
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool(_prefHideBalance, _isBalanceHidden);
+      final hideKey = await _hideBalanceKey();
+      await prefs.setBool(hideKey, _isBalanceHidden);
     } catch (_) {}
   }
 
@@ -147,9 +157,15 @@ class _HomeScreenState extends State<HomeScreen> {
     return filtered;
   }
 
+  void _onTabRefresh() {
+    _loadWalletAndPrefs();
+    _loadCompletedRuns();
+  }
+
   @override
   void initState() {
     super.initState();
+    widget.refreshListenable?.addListener(_onTabRefresh);
     _loadWalletAndPrefs();
     _loadCompletedRuns();
     _checkConnection();
@@ -167,6 +183,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    widget.refreshListenable?.removeListener(_onTabRefresh);
     _searchController.dispose();
     super.dispose();
   }
@@ -656,16 +673,11 @@ class _HomeScreenState extends State<HomeScreen> {
                     width: double.infinity,
                     child: OutlinedButton.icon(
                       onPressed: () async {
-                        final uri = Uri.parse(event.officialUrl!);
-                        try {
-                          await launchUrl(uri, mode: LaunchMode.externalApplication);
-                        } catch (e) {
-                          if (ctx.mounted) {
-                            ScaffoldMessenger.of(ctx).showSnackBar(
-                              SnackBar(content: Text('Tidak dapat membuka link: ${event.officialUrl}')),
-                            );
-                          }
-                        }
+                        await SafeUrlLauncher.open(
+                          ctx,
+                          event.officialUrl,
+                          errorMessage: 'Tidak dapat membuka website resmi lomba.',
+                        );
                       },
                       icon: const Icon(Icons.public_rounded, size: 18),
                       label: const Text('Buka Website Resmi Lomba'),

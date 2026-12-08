@@ -157,7 +157,8 @@ class EventService extends ChangeNotifier {
         final rows = await client
             .from('race_events')
             .select('*')
-            .order('id', ascending: true);
+            .order('id', ascending: true)
+            .timeout(const Duration(seconds: 5));
         if (rows.isNotEmpty) {
           _events = rows.map((item) => RaceEvent.fromJson(item)).toList();
           _isLiveFromBackend = true;

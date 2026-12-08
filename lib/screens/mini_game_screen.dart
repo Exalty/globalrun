@@ -5,6 +5,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:sensors_plus/sensors_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../services/auth_service.dart';
 import '../theme/duo_theme.dart';
 
 // ════════════════════════════════════════════════════════════════════
@@ -371,6 +372,7 @@ class _MiniGameScreenState extends State<MiniGameScreen>
   bool _sensorSeen = false;
 
   SharedPreferences? _prefs;
+  String _highScoreKey = _prefHigh;
   ControlMode _mode = ControlMode.touch;
   bool _invertTilt = false;
   int _highScore = 0;
@@ -389,10 +391,13 @@ class _MiniGameScreenState extends State<MiniGameScreen>
   Future<void> _loadPrefs() async {
     try {
       final prefs = await SharedPreferences.getInstance();
+      final uid = await AuthService().getCurrentUserId();
+      final highKey = (uid != null && uid.isNotEmpty) ? '${_prefHigh}_$uid' : _prefHigh;
       _prefs = prefs;
       if (!mounted) return;
       setState(() {
-        _highScore = prefs.getInt(_prefHigh) ?? 0;
+        _highScoreKey = highKey;
+        _highScore = prefs.getInt(highKey) ?? 0;
         final m = prefs.getInt(_prefMode) ?? 0;
         _mode = m == 1 ? ControlMode.tilt : ControlMode.touch;
         _invertTilt = prefs.getBool(_prefInvert) ?? false;
@@ -452,7 +457,7 @@ class _MiniGameScreenState extends State<MiniGameScreen>
     if (engine.score > _highScore) {
       _highScore = engine.score;
       _newRecord = true;
-      _prefs?.setInt(_prefHigh, _highScore);
+      _prefs?.setInt(_highScoreKey, _highScore);
     }
     setState(() {});
   }
@@ -460,7 +465,7 @@ class _MiniGameScreenState extends State<MiniGameScreen>
   void _commitScore() {
     if (engine.score > _highScore) {
       _highScore = engine.score;
-      _prefs?.setInt(_prefHigh, _highScore);
+      _prefs?.setInt(_highScoreKey, _highScore);
     }
   }
 

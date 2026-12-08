@@ -3,6 +3,7 @@ import '../models/race_standing.dart';
 import '../models/run_record.dart';
 import '../services/leaderboard_service.dart';
 import '../theme/duo_theme.dart';
+import '../utils/human_error.dart';
 import '../widgets/athlete_comparison_dialog.dart';
 
 class RaceLeaderboardDetailScreen extends StatefulWidget {
@@ -78,7 +79,10 @@ class _RaceLeaderboardDetailScreenState extends State<RaceLeaderboardDetailScree
     } catch (e) {
       if (mounted) {
         setState(() {
-          _errorMessage = 'Gagal memuat klasemen: $e';
+          _errorMessage = HumanError.toMessage(
+            e,
+            defaultMessage: 'Gagal memuat klasemen lomba. Silakan coba lagi.',
+          );
         });
       }
     } finally {

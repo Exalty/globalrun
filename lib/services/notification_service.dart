@@ -3,6 +3,7 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/app_notification.dart';
 import '../models/race_event.dart';
+import 'auth_service.dart';
 
 class NotificationService extends ChangeNotifier {
   static final NotificationService _instance = NotificationService._internal();
@@ -237,12 +238,40 @@ class NotificationService extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<String> _getPrefsKey() async {
+    final uid = await AuthService().getCurrentUserId();
+    return (uid != null && uid.isNotEmpty) ? '${_prefsKey}_$uid' : _prefsKey;
+  }
+
+  Future<void> reloadForUser() async {
+    await _loadFromPrefs();
+    if (_notifications.isEmpty) {
+      _seedDefaultNotifications();
+      await _saveToPrefs();
+    }
+    notifyListeners();
+  }
+
+  void clearMemoryCache() {
+    _notifications.clear();
+    notifyListeners();
+  }
+
   Future<void> _loadFromPrefs() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final savedList = prefs.getStringList(_prefsKey);
+      final key = await _getPrefsKey();
+      _notifications.clear();
+      var savedList = prefs.getStringList(key);
+      if ((savedList == null || savedList.isEmpty) && key != _prefsKey) {
+        final legacyList = prefs.getStringList(_prefsKey);
+        if (legacyList != null && legacyList.isNotEmpty) {
+          savedList = legacyList;
+          await prefs.setStringList(key, legacyList);
+          await prefs.remove(_prefsKey);
+        }
+      }
       if (savedList != null && savedList.isNotEmpty) {
-        _notifications.clear();
         for (var str in savedList) {
           _notifications.add(AppNotification.fromJson(str));
         }
@@ -255,8 +284,9 @@ class NotificationService extends ChangeNotifier {
   Future<void> _saveToPrefs() async {
     try {
       final prefs = await SharedPreferences.getInstance();
+      final key = await _getPrefsKey();
       final stringList = _notifications.map((n) => n.toJson()).toList();
-      await prefs.setStringList(_prefsKey, stringList);
+      await prefs.setStringList(key, stringList);
     } catch (e) {
       debugPrint('Error saving notifications: $e');
     }

@@ -175,8 +175,7 @@ BATASAN TOPIK:
     } else if (err.contains('400') || err.contains('403')) {
       friendlyNotice = '*[Pemberitahuan: Kunci API Gemini tidak valid. Menampilkan respons offline Rani:]*\n\n';
     } else {
-      final shortErr = err.length > 90 ? '${err.substring(0, 90)}...' : err;
-      friendlyNotice = '*[Pemberitahuan: Server Gemini sibuk ($shortErr). Menampilkan respons offline Rani:]*\n\n';
+      friendlyNotice = '*[Pemberitahuan: Server Gemini sedang sibuk sementara. Menampilkan respons sains olahraga offline Rani:]*\n\n';
     }
     return _localFallback(
       query: query,

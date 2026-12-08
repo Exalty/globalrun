@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -22,8 +23,14 @@ class ProfileScreen extends StatefulWidget {
 
   /// Opsional. Jika null dipakai BlockchainService() (singleton).
   final BlockchainService? blockchainService;
+  final ValueListenable<int>? refreshListenable;
 
-  const ProfileScreen({super.key, required this.onLogout, this.blockchainService});
+  const ProfileScreen({
+    super.key,
+    required this.onLogout,
+    this.blockchainService,
+    this.refreshListenable,
+  });
 
   @override
   State<ProfileScreen> createState() => _ProfileScreenState();
@@ -51,13 +58,22 @@ class _ProfileScreenState extends State<ProfileScreen> {
   @override
   void initState() {
     super.initState();
+    widget.refreshListenable?.addListener(_loadProfile);
     _loadProfile();
+  }
+
+  @override
+  void dispose() {
+    widget.refreshListenable?.removeListener(_loadProfile);
+    super.dispose();
   }
 
   Future<void> _loadProfile() async {
     final profile = await _authService.getUserProfile();
-    final bioEnabled = await _authService.isBiometricEnabled();
-    final stats = await RunHistoryService().computeStats();
+    final bioEnabled = await _authService.isBiometricEnabledForCurrentUser();
+    final stats = await RunHistoryService().computeStats(
+      blockchainService: widget.blockchainService ?? BlockchainService(),
+    );
     if (mounted) {
       setState(() {
         _userProfile = profile;
@@ -111,6 +127,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         builder: (_) => const RaceStandingsScreen(),
       ),
     );
+    if (mounted) _loadProfile();
   }
 
   /// Mengarahkan dan scroll halus ke kartu pengaturan sidik jari di halaman profil
@@ -131,7 +148,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
             children: [
               Icon(Icons.touch_app_rounded, color: DuoColors.primaryBlue),
               SizedBox(width: 8),
-              Text('Mengarahkan ke menu pengaturan sidik jari...'),
+              Expanded(child: Text('Mengarahkan ke menu pengaturan sidik jari...')),
             ],
           ),
           duration: Duration(seconds: 2),
@@ -147,28 +164,27 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   Future<void> _handleToggleBiometric(bool value) async {
     final palette = DuoColors.of(context);
-    if (value) {
-      final res = await _authService.setBiometricEnabledDetail(true);
-      if (res.success) {
-        setState(() => _isBiometricActive = true);
-        if (mounted) {
+    try {
+      if (value) {
+        final res = await _authService.setBiometricEnabledDetail(true);
+        if (!mounted) return;
+        if (res.success) {
+          setState(() => _isBiometricActive = true);
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: const Row(
                 children: [
                   Icon(Icons.check_circle_rounded, color: Colors.white),
                   SizedBox(width: 8),
-                  Text('Login sidik jari berhasil diaktifkan!'),
+                  Expanded(child: Text('Login sidik jari berhasil diaktifkan!')),
                 ],
               ),
               backgroundColor: palette.questGreen,
               behavior: SnackBarBehavior.floating,
             ),
           );
-        }
-      } else {
-        setState(() => _isBiometricActive = false);
-        if (mounted) {
+        } else {
+          setState(() => _isBiometricActive = false);
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(res.errorMessage ?? 'Verifikasi sidik jari dibatalkan.'),
@@ -184,11 +200,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
             ),
           );
         }
-      }
-    } else {
-      await _authService.setBiometricEnabled(false);
-      setState(() => _isBiometricActive = false);
-      if (mounted) {
+      } else {
+        await _authService.setBiometricEnabled(false);
+        if (!mounted) return;
+        setState(() => _isBiometricActive = false);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: const Text('Login sidik jari dinonaktifkan.'),
@@ -197,6 +212,19 @@ class _ProfileScreenState extends State<ProfileScreen> {
           ),
         );
       }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isBiometricActive = !value);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(HumanError.toMessage(
+            e,
+            defaultMessage: 'Gagal mengubah pengaturan sidik jari.',
+          )),
+          backgroundColor: palette.heartRed,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
     }
   }
 
@@ -221,7 +249,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 children: [
                   Icon(Icons.check_circle_rounded, color: Colors.white),
                   SizedBox(width: 8),
-                  Text('Foto profil berhasil diperbarui!'),
+                  Expanded(child: Text('Foto profil berhasil diperbarui!')),
                 ],
               ),
               behavior: SnackBarBehavior.floating,
@@ -349,15 +377,30 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     ),
                     onTap: () async {
                       Navigator.pop(ctx);
-                      await _authService.updateProfile(photoPath: '');
-                      await _loadProfile();
-                      if (mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Foto profil berhasil dihapus.'),
-                            behavior: SnackBarBehavior.floating,
-                          ),
-                        );
+                      try {
+                        await _authService.updateProfile(photoPath: '');
+                        await _loadProfile();
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('Foto profil berhasil dihapus.'),
+                              behavior: SnackBarBehavior.floating,
+                            ),
+                          );
+                        }
+                      } catch (e) {
+                        if (mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(HumanError.toMessage(
+                                e,
+                                defaultMessage: 'Gagal menghapus foto profil.',
+                              )),
+                              backgroundColor: palette.heartRed,
+                              behavior: SnackBarBehavior.floating,
+                            ),
+                          );
+                        }
                       }
                     },
                   ),
@@ -396,13 +439,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 children: [
                   Icon(Icons.edit_rounded, color: palette.primaryBlue, size: 24),
                   const SizedBox(width: 10),
-                  Text(
-                    'EDIT PROFIL',
-                    style: TextStyle(
-                      color: palette.textPrimary,
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: 0.8,
-                      fontSize: 18,
+                  Expanded(
+                    child: Text(
+                      'EDIT PROFIL',
+                      style: TextStyle(
+                        color: palette.textPrimary,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 0.8,
+                        fontSize: 18,
+                      ),
                     ),
                   ),
                 ],
@@ -468,8 +513,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       ),
                     ),
                     const SizedBox(height: 10),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: 8,
                       children: [
                         TextButton.icon(
                           onPressed: () async {
@@ -548,25 +594,38 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     final newName = nameController.text.trim();
                     if (newName.isNotEmpty) {
                       final messenger = ScaffoldMessenger.of(context);
-                      await _authService.updateProfile(name: newName);
-                      await _loadProfile();
-                      if (ctx.mounted) {
-                        Navigator.pop(ctx);
-                      }
-                      messenger.showSnackBar(
-                        SnackBar(
-                          backgroundColor: DuoColors.questGreen,
-                          content: const Row(
-                            children: [
-                              Icon(Icons.check_circle_rounded, color: Colors.white),
-                              SizedBox(width: 8),
-                              Text('Profil berhasil diperbarui!'),
-                            ],
+                      try {
+                        await _authService.updateProfile(name: newName);
+                        await _loadProfile();
+                        if (ctx.mounted) {
+                          Navigator.pop(ctx);
+                        }
+                        messenger.showSnackBar(
+                          SnackBar(
+                            backgroundColor: DuoColors.questGreen,
+                            content: const Row(
+                              children: [
+                                Icon(Icons.check_circle_rounded, color: Colors.white),
+                                SizedBox(width: 8),
+                                Expanded(child: Text('Profil berhasil diperbarui!')),
+                              ],
+                            ),
+                            behavior: SnackBarBehavior.floating,
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                           ),
-                          behavior: SnackBarBehavior.floating,
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                        ),
-                      );
+                        );
+                      } catch (e) {
+                        messenger.showSnackBar(
+                          SnackBar(
+                            backgroundColor: DuoColors.heartRed,
+                            content: Text(HumanError.toMessage(
+                              e,
+                              defaultMessage: 'Gagal memperbarui nama profil.',
+                            )),
+                            behavior: SnackBarBehavior.floating,
+                          ),
+                        );
+                      }
                     }
                   },
                   child: const Text('Simpan', style: TextStyle(fontWeight: FontWeight.w900)),
@@ -755,6 +814,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   const SizedBox(height: 16),
                   Text(
                     name.toUpperCase(),
+                    textAlign: TextAlign.center,
                     style: TextStyle(
                       color: palette.textPrimary,
                       fontSize: 20,
@@ -765,11 +825,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   const SizedBox(height: 4),
                   Text(
                     email,
+                    textAlign: TextAlign.center,
                     style: TextStyle(color: palette.textSecondary, fontSize: 13),
                   ),
                   const SizedBox(height: 14),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
+                  Wrap(
+                    alignment: WrapAlignment.center,
+                    spacing: 8,
+                    runSpacing: 8,
                     children: [
                       DuoChip(
                         label: 'LEVEL ${_calculateAthleteLevel(_stats.totalKm)} ATLET',
@@ -777,7 +840,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         backgroundColor: palette.background,
                         textColor: palette.streakGold,
                       ),
-                      const SizedBox(width: 8),
                       // Chip Status Sidik Jari (Bisa diklik untuk mengarahkan ke menu sidik jari)
                       DuoChip(
                         icon: Icon(
@@ -848,9 +910,12 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     children: [
                       Icon(Icons.touch_app_rounded, size: 14, color: palette.textMuted),
                       const SizedBox(width: 6),
-                      Text(
-                        'Ketuk untuk melihat riwayat lari, klasemen, & medali NFT',
-                        style: TextStyle(color: palette.textMuted, fontSize: 11),
+                      Flexible(
+                        child: Text(
+                          'Ketuk untuk melihat riwayat lari, klasemen, & medali NFT',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(color: palette.textMuted, fontSize: 11),
+                        ),
                       ),
                     ],
                   ),
@@ -869,15 +934,18 @@ class _ProfileScreenState extends State<ProfileScreen> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(
-                        'DOMPET DIGITAL (RACE WALLET)',
-                        style: TextStyle(
-                          color: palette.textSecondary,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w900,
-                          letterSpacing: 0.8,
+                      Expanded(
+                        child: Text(
+                          'DOMPET DIGITAL (RACE WALLET)',
+                          style: TextStyle(
+                            color: palette.textSecondary,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: 0.8,
+                          ),
                         ),
                       ),
+                      const SizedBox(width: 8),
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                         decoration: BoxDecoration(
@@ -901,27 +969,34 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     children: [
                       Icon(Icons.account_balance_wallet_rounded, color: palette.streakGold, size: 28),
                       const SizedBox(width: 10),
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            walletFormatted,
-                            style: TextStyle(
-                              color: palette.textPrimary,
-                              fontSize: 24,
-                              fontWeight: FontWeight.w900,
-                            ),
-                          ),
-                          if (selectedCurrency != 'USD')
-                            Text(
-                              '≈ \$${walletUsd.toStringAsFixed(2)} USD',
-                              style: TextStyle(
-                                color: palette.textMuted,
-                                fontSize: 12,
-                                fontWeight: FontWeight.bold,
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerLeft,
+                              child: Text(
+                                walletFormatted,
+                                maxLines: 1,
+                                style: TextStyle(
+                                  color: palette.textPrimary,
+                                  fontSize: 24,
+                                  fontWeight: FontWeight.w900,
+                                ),
                               ),
                             ),
-                        ],
+                            if (selectedCurrency != 'USD')
+                              Text(
+                                '≈ \$${walletUsd.toStringAsFixed(2)} USD',
+                                style: TextStyle(
+                                  color: palette.textMuted,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                          ],
+                        ),
                       ),
                     ],
                   ),
@@ -1176,52 +1251,57 @@ class _ProfileScreenState extends State<ProfileScreen> {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          color: themeService.isDarkMode
-                              ? DuoColors.streakGold.withOpacity(0.18)
-                              : palette.primaryBlue.withOpacity(0.15),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(
-                            color: themeService.isDarkMode ? DuoColors.streakGold : palette.primaryBlue,
-                            width: 1.5,
-                          ),
-                        ),
-                        child: Icon(
-                          themeService.isDarkMode ? Icons.dark_mode_rounded : Icons.light_mode_rounded,
-                          color: themeService.isDarkMode ? DuoColors.streakGold : palette.primaryBlue,
-                          size: 22,
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'TEMA TAMPILAN',
-                            style: TextStyle(
-                              color: palette.textPrimary,
-                              fontWeight: FontWeight.w900,
-                              fontSize: 13,
-                              letterSpacing: 0.5,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            themeService.isDarkMode ? 'Mode Gelap (Dark Mode)' : 'Mode Terang (Light Mode)',
-                            style: TextStyle(
+                  Expanded(
+                    child: Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: themeService.isDarkMode
+                                ? DuoColors.streakGold.withOpacity(0.18)
+                                : palette.primaryBlue.withOpacity(0.15),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
                               color: themeService.isDarkMode ? DuoColors.streakGold : palette.primaryBlue,
-                              fontSize: 12,
-                              fontWeight: FontWeight.bold,
+                              width: 1.5,
                             ),
                           ),
-                        ],
-                      ),
-                    ],
+                          child: Icon(
+                            themeService.isDarkMode ? Icons.dark_mode_rounded : Icons.light_mode_rounded,
+                            color: themeService.isDarkMode ? DuoColors.streakGold : palette.primaryBlue,
+                            size: 22,
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'TEMA TAMPILAN',
+                                style: TextStyle(
+                                  color: palette.textPrimary,
+                                  fontWeight: FontWeight.w900,
+                                  fontSize: 13,
+                                  letterSpacing: 0.5,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                themeService.isDarkMode ? 'Mode Gelap (Dark Mode)' : 'Mode Terang (Light Mode)',
+                                style: TextStyle(
+                                  color: themeService.isDarkMode ? DuoColors.streakGold : palette.primaryBlue,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
+                  const SizedBox(width: 8),
                   Switch(
                     value: themeService.isDarkMode,
                     activeColor: palette.streakGold,
@@ -1274,13 +1354,15 @@ class _ProfileScreenState extends State<ProfileScreen> {
                           children: [
                             Icon(Icons.touch_app_rounded, color: palette.primaryBlue, size: 14),
                             const SizedBox(width: 6),
-                            Text(
-                              'PENGATURAN SIDIK JARI TERPILIH',
-                              style: TextStyle(
-                                color: palette.primaryBlue,
-                                fontWeight: FontWeight.w900,
-                                fontSize: 10,
-                                letterSpacing: 0.5,
+                            Flexible(
+                              child: Text(
+                                'PENGATURAN SIDIK JARI TERPILIH',
+                                style: TextStyle(
+                                  color: palette.primaryBlue,
+                                  fontWeight: FontWeight.w900,
+                                  fontSize: 10,
+                                  letterSpacing: 0.5,
+                                ),
                               ),
                             ),
                           ],
@@ -1290,52 +1372,57 @@ class _ProfileScreenState extends State<ProfileScreen> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Row(
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.all(8),
-                              decoration: BoxDecoration(
-                                color: _isBiometricActive
-                                    ? palette.primaryBlue.withOpacity(palette.isDark ? 0.18 : 0.12)
-                                    : palette.background,
-                                borderRadius: BorderRadius.circular(12),
-                                border: Border.all(
-                                  color: _isBiometricActive ? palette.primaryBlue : palette.surfaceBorder,
-                                  width: 1.5,
-                                ),
-                              ),
-                              child: Icon(
-                                Icons.fingerprint_rounded,
-                                color: _isBiometricActive ? palette.primaryBlue : palette.textMuted,
-                                size: 26,
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'LOGIN SIDIK JARI',
-                                  style: TextStyle(
-                                    color: palette.textPrimary,
-                                    fontWeight: FontWeight.w900,
-                                    fontSize: 13,
-                                    letterSpacing: 0.5,
+                        Expanded(
+                          child: Row(
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.all(8),
+                                decoration: BoxDecoration(
+                                  color: _isBiometricActive
+                                      ? palette.primaryBlue.withOpacity(palette.isDark ? 0.18 : 0.12)
+                                      : palette.background,
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(
+                                    color: _isBiometricActive ? palette.primaryBlue : palette.surfaceBorder,
+                                    width: 1.5,
                                   ),
                                 ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  _isBiometricActive ? 'Status: Aktif' : 'Status: Nonaktif',
-                                  style: TextStyle(
-                                    color: _isBiometricActive ? palette.questGreen : palette.textMuted,
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.bold,
-                                  ),
+                                child: Icon(
+                                  Icons.fingerprint_rounded,
+                                  color: _isBiometricActive ? palette.primaryBlue : palette.textMuted,
+                                  size: 26,
                                 ),
-                              ],
-                            ),
-                          ],
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'LOGIN SIDIK JARI',
+                                      style: TextStyle(
+                                        color: palette.textPrimary,
+                                        fontWeight: FontWeight.w900,
+                                        fontSize: 13,
+                                        letterSpacing: 0.5,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      _isBiometricActive ? 'Status: Aktif' : 'Status: Nonaktif',
+                                      style: TextStyle(
+                                        color: _isBiometricActive ? palette.questGreen : palette.textMuted,
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
+                        const SizedBox(width: 8),
                         Switch(
                           value: _isBiometricActive,
                           activeColor: palette.primaryBlue,
@@ -1376,17 +1463,26 @@ class _ProfileScreenState extends State<ProfileScreen> {
         onTap: onTap,
         borderRadius: BorderRadius.circular(12),
         child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 8),
+          padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
           child: Column(
             children: [
               Icon(icon, color: color, size: 28),
               const SizedBox(height: 8),
-              Text(value,
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  value,
+                  maxLines: 1,
                   style: TextStyle(
-                      color: palette.textPrimary, fontSize: 16, fontWeight: FontWeight.w900)),
+                      color: palette.textPrimary, fontSize: 16, fontWeight: FontWeight.w900),
+                ),
+              ),
               const SizedBox(height: 2),
               Text(
                 label.toUpperCase(),
+                textAlign: TextAlign.center,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                     color: palette.textMuted,
                     fontSize: 10,

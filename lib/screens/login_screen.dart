@@ -209,11 +209,11 @@ class _LoginScreenState extends State<LoginScreen> {
         return;
       }
 
-      final success = await _authService.authenticateWithBiometrics();
-      if (success) {
+      final res = await _authService.loginWithBiometricsDetail();
+      if (res.success) {
         widget.onLoginSuccess();
       } else {
-        setState(() => _errorMessage = 'Pemindaian sidik jari dibatalkan atau gagal.');
+        setState(() => _errorMessage = res.errorMessage ?? 'Pemindaian sidik jari dibatalkan atau gagal.');
       }
     } catch (e) {
       setState(() => _errorMessage = HumanError.toMessage(e, defaultMessage: 'Sensor sidik jari tidak merespons.'));

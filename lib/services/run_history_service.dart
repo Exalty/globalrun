@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/run_record.dart';
 import '../models/race_event.dart';
+import 'blockchain_service.dart';
 
 class RunStats {
   final double totalKm;
@@ -37,6 +38,28 @@ class RunHistoryService {
   Future<String> _indexKey() async => 'run_history_ids_${await _getUserId()}';
   Future<String> _recordKey(String id) async => 'run_record_${await _getUserId()}_$id';
 
+  Future<List<String>> _migrateLegacyIfNeeded(
+    SharedPreferences prefs,
+    String indexKey,
+    List<String> ids,
+  ) async {
+    if (ids.isNotEmpty) return ids;
+    final oldIds = prefs.getStringList('run_history_ids');
+    if (oldIds == null || oldIds.isEmpty) return ids;
+
+    final migrated = List<String>.from(oldIds);
+    await prefs.setStringList(indexKey, migrated);
+    for (final oldId in oldIds) {
+      final oldRaw = prefs.getString('run_record_$oldId');
+      if (oldRaw != null) {
+        await prefs.setString(await _recordKey(oldId), oldRaw);
+        await prefs.remove('run_record_$oldId');
+      }
+    }
+    await prefs.remove('run_history_ids');
+    return migrated;
+  }
+
   /// Menyimpan riwayat lari: ke Cache Lokal terisolasi per user & ke Supabase table race_results
   Future<void> save(RunRecord record) async {
     final prefs = await SharedPreferences.getInstance();
@@ -45,21 +68,8 @@ class RunHistoryService {
 
     await prefs.setString(recordKey, jsonEncode(record.toJson()));
     var ids = prefs.getStringList(indexKey) ?? <String>[];
+    ids = await _migrateLegacyIfNeeded(prefs, indexKey, ids);
 
-    // Migrasi riwayat dari key lama jika key akun ini masih kosong
-    if (ids.isEmpty) {
-      final oldIds = prefs.getStringList('run_history_ids');
-      if (oldIds != null && oldIds.isNotEmpty) {
-        ids = List<String>.from(oldIds);
-        await prefs.setStringList(indexKey, ids);
-        for (final oldId in oldIds) {
-          final oldRaw = prefs.getString('run_record_$oldId');
-          if (oldRaw != null) {
-            await prefs.setString(await _recordKey(oldId), oldRaw);
-          }
-        }
-      }
-    }
     if (!ids.contains(record.id)) ids.insert(0, record.id);
     await prefs.setStringList(indexKey, ids);
 
@@ -90,21 +100,7 @@ class RunHistoryService {
     final prefs = await SharedPreferences.getInstance();
     final indexKey = await _indexKey();
     var ids = prefs.getStringList(indexKey) ?? <String>[];
-
-    // Migrasi riwayat dari key lama jika key akun ini masih kosong
-    if (ids.isEmpty) {
-      final oldIds = prefs.getStringList('run_history_ids');
-      if (oldIds != null && oldIds.isNotEmpty) {
-        ids = List<String>.from(oldIds);
-        await prefs.setStringList(indexKey, ids);
-        for (final oldId in oldIds) {
-          final oldRaw = prefs.getString('run_record_$oldId');
-          if (oldRaw != null) {
-            await prefs.setString(await _recordKey(oldId), oldRaw);
-          }
-        }
-      }
-    }
+    ids = await _migrateLegacyIfNeeded(prefs, indexKey, ids);
     final out = <RunRecord>[];
 
     for (final id in ids) {
@@ -137,25 +133,40 @@ class RunHistoryService {
             final remoteId = 'remote_${item['id']}';
             final distance = (item['distance_km'] as num?)?.toDouble() ?? 0.0;
 
+            final remoteHash = item['block_hash'] as String?;
+            final remoteDuration = (item['duration_seconds'] as num?)?.toInt() ?? 0;
+
             final matchedEvent = sampleEvents.firstWhere(
               (e) => e.id == raceIdStr || e.id.replaceAll(RegExp(r'[^0-9]'), '') == rawRaceId,
               orElse: () => sampleEvents.first,
             );
 
-            // Jika belum ada di lokal untuk akun ini, tambahkan
-            if (!ids.contains(remoteId) && !out.any((r) => r.eventId == raceIdStr && (r.distanceKm - distance).abs() < 0.01)) {
+            // Cegah duplikasi jika lari yang sama sudah ada di lokal (cek hash atau ID numerik + jarak/durasi)
+            final alreadyExistsLocally = ids.contains(remoteId) ||
+                out.any((r) {
+                  if (remoteHash != null && remoteHash.isNotEmpty && r.blockHash == remoteHash) {
+                    return true;
+                  }
+                  final localNum = r.eventId.replaceAll(RegExp(r'[^0-9]'), '');
+                  final sameEvent = r.eventId == raceIdStr || (rawRaceId.isNotEmpty && localNum == rawRaceId);
+                  return sameEvent &&
+                      (r.distanceKm - distance).abs() < 0.01 &&
+                      (r.durationSeconds - remoteDuration).abs() <= 5;
+                });
+
+            if (!alreadyExistsLocally) {
               final rec = RunRecord(
                 id: remoteId,
                 eventId: raceIdStr,
                 eventTitle: matchedEvent.title,
                 startedAt: DateTime.tryParse(item['created_at']?.toString() ?? '') ?? DateTime.now(),
-                durationSeconds: (item['duration_seconds'] as num?)?.toInt() ?? 0,
+                durationSeconds: remoteDuration,
                 distanceKm: distance,
                 targetKm: distance,
                 steps: (item['steps_count'] as num?)?.toInt() ?? 0,
                 completed: true,
                 isSimulated: !(item['is_anti_cheat_verified'] as bool? ?? true),
-                blockHash: item['block_hash'] as String?,
+                blockHash: remoteHash,
                 points: const [],
               );
               out.add(rec);
@@ -208,19 +219,27 @@ class RunHistoryService {
     return streak;
   }
 
-  Future<RunStats> computeStats() async {
+  Future<RunStats> computeStats({BlockchainService? blockchainService}) async {
     final all = await loadAll();
     var totalKm = 0.0;
-    final eventIds = <String>{};
-    var medals = 0;
+    final latestByEvent = <String, RunRecord>{};
     for (final r in all) {
       totalKm += r.distanceKm;
-      eventIds.add(r.eventId);
-      if (r.blockHash != null) medals++;
+      latestByEvent.putIfAbsent(r.eventId, () => r);
     }
+
+    // Samakan persis dengan kriteria RaceStandingsScreen (LeaderboardService.getMyRaceStandings):
+    // hanya event unik yang tercatat memiliki jarak > 0.0 KM
+    final validRaceCount = latestByEvent.values.where((r) => r.distanceKm > 0.0).length;
+
+    // Samakan persis dengan BlockchainCertificateScreen (sumber tunggal: BlockchainService)
+    final bc = blockchainService ?? BlockchainService();
+    await bc.reloadForUser();
+    final medals = bc.medalCount;
+
     return RunStats(
       totalKm: totalKm,
-      raceCount: eventIds.length,
+      raceCount: validRaceCount,
       medalCount: medals,
     );
   }
@@ -244,21 +263,7 @@ class RunHistoryService {
     final indexKey = await _indexKey();
     await prefs.remove(recordKey);
     var ids = prefs.getStringList(indexKey) ?? <String>[];
-
-    // Migrasi riwayat dari key lama jika key akun ini masih kosong
-    if (ids.isEmpty) {
-      final oldIds = prefs.getStringList('run_history_ids');
-      if (oldIds != null && oldIds.isNotEmpty) {
-        ids = List<String>.from(oldIds);
-        await prefs.setStringList(indexKey, ids);
-        for (final oldId in oldIds) {
-          final oldRaw = prefs.getString('run_record_$oldId');
-          if (oldRaw != null) {
-            await prefs.setString(await _recordKey(oldId), oldRaw);
-          }
-        }
-      }
-    }
+    ids = await _migrateLegacyIfNeeded(prefs, indexKey, ids);
     ids.remove(id);
     await prefs.setStringList(indexKey, ids);
   }

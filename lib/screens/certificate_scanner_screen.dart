@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
-import 'package:url_launcher/url_launcher.dart';
+import '../utils/safe_url_launcher.dart';
 
 import '../models/blockchain_record.dart';
 import '../services/blockchain_service.dart';
@@ -425,8 +425,11 @@ class _CertificateScannerScreenState extends State<CertificateScannerScreen> {
                   textColor: Colors.white,
                   icon: const Icon(Icons.open_in_browser_rounded, color: Colors.white, size: 20),
                   onPressed: () async {
-                    final uri = Uri.parse(explorerUrl);
-                    await launchUrl(uri, mode: LaunchMode.externalApplication);
+                    await SafeUrlLauncher.open(
+                      ctx,
+                      explorerUrl,
+                      errorMessage: 'Tidak dapat membuka halaman Polygonscan.',
+                    );
                   },
                 ),
                 const SizedBox(height: 10),

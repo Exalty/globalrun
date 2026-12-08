@@ -27,6 +27,8 @@ class MainNavigationWrapper extends StatefulWidget {
 class _MainNavigationWrapperState extends State<MainNavigationWrapper> {
   int _currentIndex = 0;
   late final List<Widget> _screens;
+  final ValueNotifier<int> _homeRefreshNotifier = ValueNotifier<int>(0);
+  final ValueNotifier<int> _profileRefreshNotifier = ValueNotifier<int>(0);
 
   @override
   void initState() {
@@ -35,14 +37,25 @@ class _MainNavigationWrapperState extends State<MainNavigationWrapper> {
       HomeScreen(
         blockchainService: widget.blockchainService,
         aiCoachService: widget.aiCoachService,
+        refreshListenable: _homeRefreshNotifier,
       ),
       AiCoachScreen(
         coachService: widget.aiCoachService,
       ),
       const MiniGameScreen(),
       const FeedbackScreen(),
-      ProfileScreen(onLogout: widget.onLogout),
+      ProfileScreen(
+        onLogout: widget.onLogout,
+        refreshListenable: _profileRefreshNotifier,
+      ),
     ];
+  }
+
+  @override
+  void dispose() {
+    _homeRefreshNotifier.dispose();
+    _profileRefreshNotifier.dispose();
+    super.dispose();
   }
 
   @override
@@ -216,7 +229,13 @@ class _MainNavigationWrapperState extends State<MainNavigationWrapper> {
 
     return Expanded(
       child: InkWell(
-        onTap: () => setState(() => _currentIndex = index),
+        onTap: () {
+          if (_currentIndex != index) {
+            setState(() => _currentIndex = index);
+            if (index == 0) _homeRefreshNotifier.value++;
+            if (index == 4) _profileRefreshNotifier.value++;
+          }
+        },
         borderRadius: BorderRadius.circular(12),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 180),

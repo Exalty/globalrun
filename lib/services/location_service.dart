@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_compass/flutter_compass.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
+import '../utils/human_error.dart';
 
 enum GpsErrorType {
   none,
@@ -167,7 +168,10 @@ class LocationTrackingService extends ChangeNotifier {
         onError: (err) {
           debugPrint('GPS STREAM ERROR: $err');
           _errorType = GpsErrorType.streamError;
-          _onUnavailable('Error sinyal GPS: $err');
+          _onUnavailable(HumanError.toMessage(
+            err,
+            defaultMessage: 'Sinyal GPS terganggu. Pastikan GPS aktif dan coba lagi.',
+          ));
         },
       );
 
@@ -185,7 +189,10 @@ class LocationTrackingService extends ChangeNotifier {
     } catch (e) {
       debugPrint('GPS start gagal: $e');
       _errorType = GpsErrorType.streamError;
-      _onUnavailable('Gagal memulai GPS: $e');
+      _onUnavailable(HumanError.toMessage(
+        e,
+        defaultMessage: 'Gagal mengaktifkan pelacakan GPS. Periksa izin lokasi perangkat.',
+      ));
       return;
     }
     notifyListeners();

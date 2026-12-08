@@ -232,9 +232,16 @@ class _ActiveRaceScreenState extends State<ActiveRaceScreen> {
         final blockRef = minted;
         widget.blockchainService.mintToPolygonOnline(blockRef).then((polyRes) {
           if (polyRes != null && polyRes['success'] == true) {
-            final txHash = polyRes['txHash'] as String;
-            final scanUrl = polyRes['polygonscanUrl'] as String;
-            RunHistoryService().save(record.withPolygon(txHash: txHash, scanUrl: scanUrl));
+            final txHash = polyRes['txHash'] as String?;
+            final scanUrl = polyRes['polygonscanUrl'] as String?;
+            if (scanUrl != null && scanUrl.isNotEmpty) {
+              RunHistoryService().save(
+                record.withPolygon(
+                  txHash: txHash ?? (record.polygonTxHash ?? ''),
+                  scanUrl: scanUrl,
+                ),
+              );
+            }
           }
         }).catchError((e) {
           debugPrint('Polygon online mint fallback: $e');

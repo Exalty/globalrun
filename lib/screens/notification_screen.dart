@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
-import 'package:url_launcher/url_launcher.dart';
+import '../utils/safe_url_launcher.dart';
 
 import '../models/app_notification.dart';
 import '../models/race_event.dart';
@@ -724,16 +724,11 @@ class _NotificationScreenState extends State<NotificationScreen> {
                     width: double.infinity,
                     child: OutlinedButton.icon(
                       onPressed: () async {
-                        final uri = Uri.parse(event.officialUrl!);
-                        try {
-                          await launchUrl(uri, mode: LaunchMode.externalApplication);
-                        } catch (e) {
-                          if (ctx.mounted) {
-                            ScaffoldMessenger.of(ctx).showSnackBar(
-                              SnackBar(content: Text('Tidak dapat membuka link: ${event.officialUrl}')),
-                            );
-                          }
-                        }
+                        await SafeUrlLauncher.open(
+                          ctx,
+                          event.officialUrl,
+                          errorMessage: 'Tidak dapat membuka website resmi lomba.',
+                        );
                       },
                       icon: const Icon(Icons.public_rounded, size: 18),
                       label: const Text('Buka Website Resmi Lomba'),
