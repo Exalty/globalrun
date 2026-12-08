@@ -357,14 +357,28 @@ class AuthService {
             if (profileData['full_name'] != null && (profileData['full_name'] as String).isNotEmpty) {
               name = profileData['full_name'];
             }
-            if (profileData['avatar_url'] != null && (profileData['avatar_url']).toString().isNotEmpty) {
-              final avatar = profileData['avatar_url'].toString();
-              await prefs.setString(_keyUserPhoto, avatar);
-              await prefs.setString('${_keyUserPhoto}_${res.user!.id}', avatar);
+            final profileAvatar = profileData['avatar_url']?.toString().trim();
+            if (profileAvatar != null && profileAvatar.isNotEmpty) {
+              await prefs.setString(_keyUserPhoto, profileAvatar);
+              await prefs.setString('${_keyUserPhoto}_${res.user!.id}', profileAvatar);
               avatarLoadedFromCloud = true;
             }
           }
         } catch (_) {}
+
+        // Cadangan foto profil dari Supabase Auth userMetadata (tetap sinkron antar-HP meski kolom profiles.avatar_url belum dibuat)
+        if (!avatarLoadedFromCloud) {
+          final metaAvatar = res.user!.userMetadata?['avatar_url']?.toString().trim();
+          if (metaAvatar != null && metaAvatar.isNotEmpty) {
+            await prefs.setString(_keyUserPhoto, metaAvatar);
+            await prefs.setString('${_keyUserPhoto}_${res.user!.id}', metaAvatar);
+            avatarLoadedFromCloud = true;
+          } else if (metaAvatar == '') {
+            await prefs.remove(_keyUserPhoto);
+            await prefs.setString('${_keyUserPhoto}_${res.user!.id}', '');
+            avatarLoadedFromCloud = true;
+          }
+        }
 
         if (!avatarLoadedFromCloud) {
           final savedPhoto = prefs.getString('${_keyUserPhoto}_${res.user!.id}');
@@ -789,12 +803,25 @@ class AuthService {
           await prefs.setString(_keyUserName, name);
           if (resolvedUid != null) await prefs.setString('${_keyUserName}_$resolvedUid', name);
         }
-        if (data['avatar_url'] != null && (data['avatar_url'] as String).isNotEmpty) {
-          final cloudPhoto = data['avatar_url'] as String;
+        final profileAvatar = data['avatar_url']?.toString().trim();
+        final metaAvatar = user?.userMetadata?['avatar_url']?.toString().trim();
+        final cloudPhoto = (profileAvatar != null && profileAvatar.isNotEmpty)
+            ? profileAvatar
+            : (metaAvatar != null && metaAvatar.isNotEmpty ? metaAvatar : null);
+        if (cloudPhoto != null) {
           if (photo.isEmpty || photo.startsWith('http') || !File(photo).existsSync()) {
             photo = cloudPhoto;
             await prefs.setString(_keyUserPhoto, photo);
             if (resolvedUid != null) await prefs.setString('${_keyUserPhoto}_$resolvedUid', photo);
+          }
+        }
+      } else if (user != null) {
+        final metaAvatar = user.userMetadata?['avatar_url']?.toString().trim();
+        if (metaAvatar != null && metaAvatar.isNotEmpty) {
+          if (photo.isEmpty || photo.startsWith('http') || !File(photo).existsSync()) {
+            photo = metaAvatar;
+            await prefs.setString(_keyUserPhoto, photo);
+            await prefs.setString('${_keyUserPhoto}_${user.id}', photo);
           }
         }
       }
@@ -810,9 +837,11 @@ class AuthService {
   }
 
   // Perbarui Nama dan/atau Foto Profil Pengguna
-  Future<void> updateProfile({String? name, String? photoPath}) async {
+  Future<Map<String, dynamic>> updateProfile({String? name, String? photoPath}) async {
     final prefs = await SharedPreferences.getInstance();
     final uid = await getCurrentUserId();
+    bool cloudSynced = true;
+    String? cloudWarning;
 
     if (name != null && name.trim().isNotEmpty) {
       final cleanName = name.trim();
@@ -827,7 +856,10 @@ class AuthService {
           await client.from('profiles').update({'full_name': cleanName}).eq('id', user.id);
           await client.auth.updateUser(UserAttributes(data: {'full_name': cleanName}));
         }
-      } catch (_) {}
+      } catch (e) {
+        cloudSynced = false;
+        debugPrint('[AuthService] Sync full_name gagal: $e');
+      }
     }
 
     if (photoPath != null) {
@@ -840,9 +872,21 @@ class AuthService {
           final client = Supabase.instance.client;
           final user = client.auth.currentUser;
           if (user != null) {
-            await client.from('profiles').update({'avatar_url': ''}).eq('id', user.id);
+            try {
+              await client.auth.updateUser(UserAttributes(data: {'avatar_url': ''}));
+            } catch (e) {
+              debugPrint('[AuthService] Clear avatar_url in userMetadata gagal: $e');
+            }
+            try {
+              await client.from('profiles').update({'avatar_url': ''}).eq('id', user.id);
+            } catch (e) {
+              debugPrint('[AuthService] Clear avatar_url in profiles gagal: $e');
+            }
           }
-        } catch (_) {}
+        } catch (e) {
+          cloudSynced = false;
+          debugPrint('[AuthService] Clear avatar gagal: $e');
+        }
       } else {
         // Simpan lokal terlebih dahulu agar UI instan
         await prefs.setString(_keyUserPhoto, photoPath);
@@ -854,18 +898,28 @@ class AuthService {
         try {
           final client = Supabase.instance.client;
           final user = client.auth.currentUser;
-          if (user != null && !photoPath.startsWith('http')) {
+          if (user == null) {
+            cloudSynced = false;
+            cloudWarning = 'Sesi online belum aktif. Foto tersimpan di perangkat ini saja.';
+          } else if (!photoPath.startsWith('http')) {
             final file = File(photoPath);
             if (await file.exists()) {
               final ext = photoPath.split('.').last.toLowerCase();
               final safeExt = (ext == 'png' || ext == 'webp') ? ext : 'jpg';
+              final contentType = safeExt == 'png'
+                  ? 'image/png'
+                  : (safeExt == 'webp' ? 'image/webp' : 'image/jpeg');
               final fileName = '${user.id}_avatar.$safeExt';
 
               // Upload ke bucket avatars (upsert = true untuk overwrite)
               await client.storage.from('avatars').upload(
                 fileName,
                 file,
-                fileOptions: const FileOptions(cacheControl: '3600', upsert: true),
+                fileOptions: FileOptions(
+                  cacheControl: '3600',
+                  upsert: true,
+                  contentType: contentType,
+                ),
               );
 
               // Ambil Public URL CDN
@@ -876,14 +930,49 @@ class AuthService {
               if (uid != null) {
                 await prefs.setString('${_keyUserPhoto}_$uid', publicUrlWithTimestamp);
               }
-              await client.from('profiles').update({'avatar_url': publicUrlWithTimestamp}).eq('id', user.id);
+
+              // 1) Simpan URL ke Supabase Auth userMetadata (selalu tersedia untuk sinkronisasi antar-HP)
+              bool savedToAuthMeta = false;
+              try {
+                await client.auth.updateUser(
+                  UserAttributes(data: {'avatar_url': publicUrlWithTimestamp}),
+                );
+                savedToAuthMeta = true;
+              } catch (e) {
+                debugPrint('[AuthService] Update avatar_url ke Auth userMetadata gagal: $e');
+              }
+
+              // 2) Simpan URL ke tabel public.profiles (jika kolom avatar_url sudah tersedia)
+              bool savedToProfiles = false;
+              try {
+                await client
+                    .from('profiles')
+                    .update({'avatar_url': publicUrlWithTimestamp})
+                    .eq('id', user.id);
+                savedToProfiles = true;
+              } catch (e) {
+                debugPrint('[AuthService] Update profiles.avatar_url gagal (cek kolom avatar_url di Supabase): $e');
+              }
+
+              if (!savedToAuthMeta && !savedToProfiles) {
+                cloudSynced = false;
+                cloudWarning = 'Foto terunggah, tetapi gagal menyimpan tautan profil ke cloud.';
+              }
             }
           }
         } catch (e) {
-          // Fallback lokal jika upload gagal atau offline
+          cloudSynced = false;
+          cloudWarning = 'Foto tersimpan lokal, tetapi gagal unggah ke Supabase Storage (${HumanError.toMessage(e)}).';
+          debugPrint('[AuthService] Upload avatar ke Supabase gagal: $e');
         }
       }
     }
+
+    return {
+      'localSaved': true,
+      'cloudSynced': cloudSynced,
+      'warning': cloudWarning,
+    };
   }
 
   double _round4(double v) => (v * 10000).round() / 10000;

@@ -1,3 +1,5 @@
+import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../models/race_standing.dart';
 import '../theme/duo_theme.dart';
@@ -147,10 +149,11 @@ class AthleteComparisonDialog extends StatelessWidget {
                     ),
                     child: Column(
                       children: [
-                        CircleAvatar(
-                          radius: 22,
+                        _buildAvatar(
+                          avatarUrl: myEntry.avatarUrl,
                           backgroundColor: palette.primaryBlue.withOpacity(0.2),
-                          child: Icon(Icons.person_rounded, color: palette.primaryBlue, size: 24),
+                          fallbackIcon: Icons.person_rounded,
+                          iconColor: palette.primaryBlue,
                         ),
                         const SizedBox(height: 6),
                         Text(
@@ -195,10 +198,11 @@ class AthleteComparisonDialog extends StatelessWidget {
                     ),
                     child: Column(
                       children: [
-                        CircleAvatar(
-                          radius: 22,
+                        _buildAvatar(
+                          avatarUrl: opponentEntry.avatarUrl,
                           backgroundColor: palette.surfaceBorder,
-                          child: Icon(Icons.person_outline_rounded, color: palette.textSecondary, size: 24),
+                          fallbackIcon: Icons.person_outline_rounded,
+                          iconColor: palette.textSecondary,
                         ),
                         const SizedBox(height: 6),
                         Text(
@@ -275,6 +279,50 @@ class AthleteComparisonDialog extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildAvatar({
+    required String? avatarUrl,
+    required Color backgroundColor,
+    required IconData fallbackIcon,
+    required Color iconColor,
+  }) {
+    final trimmed = avatarUrl?.trim() ?? '';
+    final fallback = Icon(fallbackIcon, color: iconColor, size: 24);
+    const double size = 44;
+
+    Widget child = fallback;
+    if (trimmed.isNotEmpty) {
+      if (trimmed.startsWith('http')) {
+        child = Image.network(
+          trimmed,
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          errorBuilder: (_, _, _) => fallback,
+        );
+      } else if (!kIsWeb && File(trimmed).existsSync()) {
+        child = Image.file(
+          File(trimmed),
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          errorBuilder: (_, _, _) => fallback,
+        );
+      }
+    }
+
+    return CircleAvatar(
+      radius: 22,
+      backgroundColor: backgroundColor,
+      child: ClipOval(
+        child: SizedBox(
+          width: size,
+          height: size,
+          child: Center(child: child),
+        ),
       ),
     );
   }

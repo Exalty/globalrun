@@ -1,3 +1,5 @@
+import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../models/race_standing.dart';
 import '../models/run_record.dart';
@@ -423,6 +425,52 @@ class _RaceLeaderboardDetailScreenState extends State<RaceLeaderboardDetailScree
     );
   }
 
+  Widget _buildAvatarWidget({
+    required String? avatarUrl,
+    required double radius,
+    required Color backgroundColor,
+    required IconData fallbackIcon,
+    required Color iconColor,
+    required double iconSize,
+  }) {
+    final trimmed = avatarUrl?.trim() ?? '';
+    final fallback = Icon(fallbackIcon, color: iconColor, size: iconSize);
+    final size = radius * 2;
+
+    Widget child = fallback;
+    if (trimmed.isNotEmpty) {
+      if (trimmed.startsWith('http')) {
+        child = Image.network(
+          trimmed,
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          errorBuilder: (_, _, _) => fallback,
+        );
+      } else if (!kIsWeb && File(trimmed).existsSync()) {
+        child = Image.file(
+          File(trimmed),
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          errorBuilder: (_, _, _) => fallback,
+        );
+      }
+    }
+
+    return CircleAvatar(
+      radius: radius,
+      backgroundColor: backgroundColor,
+      child: ClipOval(
+        child: SizedBox(
+          width: size,
+          height: size,
+          child: Center(child: child),
+        ),
+      ),
+    );
+  }
+
   Widget _buildPodiumColumn(
     RaceParticipantEntry entry, {
     required double height,
@@ -438,14 +486,13 @@ class _RaceLeaderboardDetailScreenState extends State<RaceLeaderboardDetailScree
         children: [
           if (isFirst)
             const Text('👑', style: TextStyle(fontSize: 20)),
-          CircleAvatar(
+          _buildAvatarWidget(
+            avatarUrl: entry.avatarUrl,
             radius: isFirst ? 26 : 22,
             backgroundColor: color.withOpacity(0.2),
-            child: Icon(
-              entry.isCurrentUser ? Icons.person_rounded : Icons.directions_run_rounded,
-              color: color,
-              size: isFirst ? 28 : 22,
-            ),
+            fallbackIcon: entry.isCurrentUser ? Icons.person_rounded : Icons.directions_run_rounded,
+            iconColor: color,
+            iconSize: isFirst ? 28 : 22,
           ),
           const SizedBox(height: 6),
           Text(
@@ -534,14 +581,13 @@ class _RaceLeaderboardDetailScreenState extends State<RaceLeaderboardDetailScree
                 ),
               ),
             ),
-            CircleAvatar(
+            _buildAvatarWidget(
+              avatarUrl: p.avatarUrl,
               radius: 18,
               backgroundColor: palette.background,
-              child: Icon(
-                p.isCurrentUser ? Icons.person_rounded : Icons.directions_run_rounded,
-                color: p.isCurrentUser ? palette.primaryBlue : palette.textSecondary,
-                size: 20,
-              ),
+              fallbackIcon: p.isCurrentUser ? Icons.person_rounded : Icons.directions_run_rounded,
+              iconColor: p.isCurrentUser ? palette.primaryBlue : palette.textSecondary,
+              iconSize: 20,
             ),
             const SizedBox(width: 12),
             Expanded(

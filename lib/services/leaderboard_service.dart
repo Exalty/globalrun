@@ -126,14 +126,26 @@ class LeaderboardService {
         final Map<String, Map<String, dynamic>> profilesMap = {};
         if (userIds.isNotEmpty) {
           try {
-            final profRows = await client
-                .from('profiles')
-                .select('id, full_name, email')
-                .filter('id', 'in', userIds)
-                .timeout(const Duration(seconds: 4));
+            List<dynamic> profRows;
+            try {
+              profRows = await client
+                  .from('profiles')
+                  .select('id, full_name, email, avatar_url')
+                  .filter('id', 'in', userIds)
+                  .timeout(const Duration(seconds: 4));
+            } catch (_) {
+              // Fallback jika kolom avatar_url belum ditambahkan ke tabel profiles
+              profRows = await client
+                  .from('profiles')
+                  .select('id, full_name, email')
+                  .filter('id', 'in', userIds)
+                  .timeout(const Duration(seconds: 4));
+            }
             for (final p in profRows) {
-              final id = p['id']?.toString();
-              if (id != null) profilesMap[id] = p;
+              if (p is Map<String, dynamic>) {
+                final id = p['id']?.toString();
+                if (id != null) profilesMap[id] = p;
+              }
             }
           } catch (e) {
             debugPrint('[LeaderboardService] Error fetching user profiles: $e');
@@ -155,12 +167,17 @@ class LeaderboardService {
           final bHash = row['block_hash'] as String?;
           final isVerified = row['is_anti_cheat_verified'] as bool? ?? true;
           final isMe = uId == currentUserId;
+          final rawAvatar = prof?['avatar_url']?.toString().trim();
+          final myPhoto = (userProfile['photo'] as String?)?.trim();
+          final resolvedAvatar = (rawAvatar != null && rawAvatar.isNotEmpty)
+              ? rawAvatar
+              : (isMe && myPhoto != null && myPhoto.isNotEmpty ? myPhoto : null);
 
           list.add(RaceParticipantEntry(
             rank: 1, // akan dihitung ulang saat disortir
             userId: uId,
             userName: isMe ? '$displayName (Kamu)' : displayName,
-            avatarUrl: null,
+            avatarUrl: resolvedAvatar,
             durationSeconds: dur,
             avgSpeedKmh: speed,
             steps: steps,

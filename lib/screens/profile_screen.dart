@@ -239,17 +239,28 @@ class _ProfileScreenState extends State<ProfileScreen> {
         imageQuality: 85,
       );
       if (picked != null) {
-        await _authService.updateProfile(photoPath: picked.path);
+        final syncRes = await _authService.updateProfile(photoPath: picked.path);
         await _loadProfile();
         if (mounted) {
+          final isCloudSynced = syncRes['cloudSynced'] == true;
+          final warningMsg = syncRes['warning'] as String?;
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              backgroundColor: DuoColors.questGreen,
-              content: const Row(
+              backgroundColor: isCloudSynced ? DuoColors.questGreen : DuoColors.streakGold,
+              content: Row(
                 children: [
-                  Icon(Icons.check_circle_rounded, color: Colors.white),
-                  SizedBox(width: 8),
-                  Expanded(child: Text('Foto profil berhasil diperbarui!')),
+                  Icon(
+                    isCloudSynced ? Icons.check_circle_rounded : Icons.cloud_off_rounded,
+                    color: Colors.white,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      isCloudSynced
+                          ? 'Foto profil berhasil diperbarui & tersinkron ke cloud!'
+                          : (warningMsg ?? 'Foto tersimpan di perangkat ini (sinkronisasi cloud tertunda).'),
+                    ),
+                  ),
                 ],
               ),
               behavior: SnackBarBehavior.floating,
